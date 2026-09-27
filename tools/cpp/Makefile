@@ -1037,7 +1037,18 @@ test-sdcc-probe: test_sdcc_probe
 	  echo "FAIL: mutante DROP-GO falhou mas nao por probe-cmd"; \
 	  printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante DROP-GO fica vermelho em probe-cmd (CMDREG conferido)"
-	@# Controle mutacional 3: o FIFO entrega os bytes trocados em pares — a
+	@# Controle mutacional 3: o log de comandos do stub passa a registrar um
+	@# indice fixo — se o gate do CMD7 fosse vacuo, ele continuaria verde.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_CMD7=1 -o test_sdcc_probe_mutant \
+	  test_sdcc_probe.cpp -lunicorn
+	@out=$$(./test_sdcc_probe_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcc_probe_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante CMD7 passou (observacao do comando e' vacua)"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-start'; then \
+	  echo "FAIL: mutante CMD7 falhou mas nao por sdcc-start"; \
+	  printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante CMD7 fica vermelho em sdcc-start (CMD7 observado de verdade)"
+	@# Controle mutacional 4: o FIFO entrega os bytes trocados em pares — a
 	@# comparacao byte-a-byte tem que pegar, senao ela e' vacua.
 	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP=1 -o test_sdcc_probe_mutant \
 	  test_sdcc_probe.cpp -lunicorn

@@ -62,12 +62,33 @@ pronto do dump. Os 4 slots conferem `base + offset` exatamente:
 aponta para `base+0x44`, e o FIFO e' o campo `+0x3c` (nao `+0x80`). Confundir os
 dois custou uma iteracao do probe.
 
-### A tabela stride-`0xc8` e' codigo morto
+### A tabela stride-`0xc8` (T2) e' de RUNTIME, e o caminho de comando nao a usa
 
-`FUN_10ec7ca0` (o chamador) faz `T2 + drvno*0xc8 + slot*0xc0 + 8` e passa isso
-em `r1`. `FUN_10ec7c1e` (o callee) **ignora `r1`** e recalcula
-`r5 = *(*0x10a6ed0c) + drvno*0x6c`. Nao existe tabela alocada em runtime nesse
-caminho. Isso e' o que torna o probe barato.
+Duas coisas distintas, que uma versao anterior deste doc confundiu numa so:
+
+**(a) No caminho de comando, o argumento em `r1` e' descartado.**
+`FUN_10ec7ca0` faz `T2 + drvno*0xc8 + slot*0xc0 + 8` e passa em `r1`.
+`FUN_10ec7c1e` **ignora `r1`** e recalcula
+`r5 = *(*0x10a6ed0c) + drvno*0x6c` — a tabela T1, estatica. E' isso que torna o
+probe de comando barato: nenhuma estrutura de runtime precisa existir.
+
+**(b) A T2 existe e e' consumida de verdade, pelo block layer.**
+`FUN_10b1afa0` e `FUN_10b1b0c4` (leitura de bloco) indexam a T2 do mesmo jeito
+e usam o resultado. Estrutura:
+
+```
+T2 = *(0x143e5008)        stride 0xc8 por drive
+   +0x03  u8  indice do slot (0..3)
+   +0x08  4 sub-entradas de 0xc0 bytes, uma por slot
+          sub[slot] = T2 + drvno*0xc8 + 8 + slot*0xc0
+          sub[slot]+0x02  u8  guarda de montagem (==4 => "ja montado", recusa)
+```
+
+`0x143e5008` esta' em **BSS** (segmento 13, `filesz 0x14`): vale zero no load e
+so ganha conteudo em runtime, pela via de registro de device
+(`dev_ops->+0x28` no probe do hotplug) — a mesma via que passa por GPIO. Logo
+qualquer degrau do block layer depende de sintetizar essa tabela, ou de rodar o
+attach. Ver §8.
 
 ## 3. Caminho de comando (E0, verificado em execucao)
 
@@ -134,13 +155,26 @@ O caminho de boot existe e e' real:
 0x10763f40  init do hotplug: 14 slots, probe, cria "FS Hotplug Task"
 0x10763e90  laco de eventos, espera em 0x14672634 (mascara 0x0600000d)
 0x10763c2c  mount de um slot: dev_ops->+0x20 (status), +0x28 (probe)
-0x10b1afa0 -> 0x10ec8744  sdcc_start: CMD16(512) -> CMD2/CMD3/CMD9 -> CMD13
+0x10b1afa0 -> 0x10ec8744  sdcc_start: CMD7 -> CMD16(512) -> CMD2/CMD3/CMD9 -> CMD13
 ```
 
 O probe do slot SD e' **sem IO de barramento** (so compara `driveno < 4`), ou
 seja, o slot e' sempre "presente" no probe e o cartao e' identificado no open,
-por CMD. **CMD0 e CMD8 nao foram determinados** — nao aparecem no modulo HAL
-`0x10ec7000..0x10ec9200`; o reset deve estar num plank nao alcancado.
+por CMD.
+
+Leitura do codigo (confirmado, nao inferido):
+
+- **CMD7** em `0x10ec8448`: `movs r0,#7 ; str r0,[sp,#8]`, e com `r1=1` o
+  argumento vira `*(u16*)(drv+4) << 16` (o RCA).
+- **CMD16 com bloco 512** em `0x10ec86e0`: `movs r0,#0x10` e
+  `r6 = 1<<9 = 0x200` em `[sp,#8]`.
+- `0x10ec7610(drvno)` **nao e' chamada externa**: e' funcao pura que devolve
+  `0x40/0x41/0x42/0x43` conforme o slot.
+
+**CMD0 e CMD8 continuam nao determinados** — nao aparecem no modulo HAL
+`0x10ec7000..0x10ec9200`; o reset deve estar num plank nao alcancado. O probe
+de `sdcc_start` (§8) deve **observar** os indices que o firmware emite, o que
+resolve os dois por medicao em vez de leitura.
 
 ## 6. Correcao ao `zeebo-61u.key-crack/re/notes.md` §25
 
@@ -174,7 +208,8 @@ melhor analogia; o que muda e o modo de falha observavel.
 
 Honesto, e deliberate:
 
-- **CMD0 / CMD8** — ausentes do modulo HAL.
+- **CMD0 / CMD8** — ausentes do modulo HAL; a resolver por observacao no probe de
+  `sdcc_start` (E2), nao por leitura.
 - **Qual slot (0..3) e' o cartao do usuario.**
 - **Publisher de `FUN_101aac2a`** (o unico Posted externo, evento de insert/remove):
   sem caller estatico. Sem ele nao ha hot-plug, so boot-scan.
@@ -187,7 +222,68 @@ Honesto, e deliberate:
 - **CAMINHO DMA** — `FUN_10b1b0c4` so usa DMA se `len%32==0` **e** a flag do slot
   estiver setada. O probe exercita so PIO.
 
-## 8. Estado
+## 8. Estado, e onde a escada parou
+
+O probe subiu a escada de chamada direta. Cada degrau e' uma medicao, nao uma
+suposicao.
+
+| Degrau | Funcao | Resultado |
+|---|---|---|
+| L0 | `FUN_10ec7c1e` | **OK** — CMD13 vira `0x44d` no registrador certo |
+| L1 | `FUN_10ec889c` | **OK** — 512 B / 128 dwords, byte-exatos |
+| L2 | `FUN_10ec8744` (`sdcc_start`) | **PARCIAL** — emite **CMD7** e para |
+| L3 | `FUN_10b1b0c4` (block layer) | **nao alcancado** — depende da mesma T2 |
+
+### Onde L2 para, e por que
+
+`sdcc_start` emite CMD7 (medido) e entao o caminho pos-comando entra num laco de
+retry de ~21 mil iteracoes dentro de `FUN_10ec792e` (426001 das 430501
+instrucoes caem no bloco `0x10ec7b00`). Esse laco **le a T2 de runtime**:
+
+```
+FUN_10ec792e:
+  r1 = *(0x143e5008)          ; T2  -> vale 0 (BSS, ver §2)
+  r0 = *(i16*)drvno
+  r7 = T2 + drvno*0xc8        ; = 0
+  ldr r0, [r7, #4]            ; le o endereco 4: lixo
+```
+
+Tentar sintetizar a T2 **nao resolveu**: espelhar o bloco de ponteiros da T1
+dentro de 4 sub-entradas de 0xc0 (+776 bytes) produz exatamente o mesmo
+sintoma, o mesmo numero de instrucoes e o mesmo bloco quente. Logo o layout das
+sub-entradas de 192 bytes **nao esta' determinado** — e `0xc8*drvno` nao
+reconcilia com 4 sub-entadas de `0xc0` a partir de `+8` sem sobreposicao.
+
+Por isso o gate de L2 e' **estreito e honesto**: cobra so o que esta medido
+(CMD7 sai) e cobra explicitamente que a sequencia **nao** completa. Se um dia a
+T2 for sintetizada, o segundo check fica vermelho e forca a revisao do doc, em
+vez de virar um "deu certo" silencioso.
+
+### O que desbloqueia L2/L3
+
+A via normal de popular a T2 e' o **attach** (`FUN_10ec8ab6`), que chama
+`thunk_FUN_11265c38(9|10|13, cfg)` — GPIO/TLMM — e clock-gating por slot. Sao
+duas superficies novas. Alternativa: reverter o layout das sub-entradas de 0xc8
+a partir do firmware, o que nao foi tentado por ser RE aberto sem prazo.
+
+### Estado do probe
+
+`tools/cpp/test_sdcc_probe.cpp` — L0, L1 e L2-parcial, com 4 controles
+mutacionais (STATUS_BUSY, DROP_GO, FIFO_SWAP, CMD7). Alvo
+`make test-sdcc-probe`, **Tier B** (exige `nand/1.1.2_APPS.bin`), em
+`FIRMWARE_TARGETS` e nao em `check-fast`.
+
+O probe tambem trasa dois diagnosticos reutilizaveis, porque "orcamento estourou"
+nao diz nada: um ring buffer dos ultimos 40 PCs e um histograma dos blocos de
+256 B mais visitados. Foi o histograma que mostrou que o tempo estava em
+`FUN_10ec792e`, e nao no wait-for-ready que a leitura do codigo sugeria.
+
+Nao integrado no boot do `zeebo_lle_main`. Alem do que ja funciona, isso
+exigiria GPIO/TLMM, clock-gating, montagem do OEMFS (`hfat`) e um handler de
+assert — o assert e' risco, nao feature: `Assertion hdev->driveno < max_sd_slots
+failed` tem 9 xrefs e aborta o emulador (§6).
+
+## 9. Estado geral (superscripto pelo §8)
 
 - `tools/cpp/test_sdcc_probe.cpp` — E0 (emissao de comando) + E1 (leitura de
   bloco byte-exata), com 3 controles mutacionais que tem de ficar vermelhos.

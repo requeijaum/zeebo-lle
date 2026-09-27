@@ -45,8 +45,6 @@ constexpr uint32_t kExpectT1Base = 0x10e1a89cu;
 constexpr uint32_t kT1Stride     = 0x6cu;
 constexpr uint32_t kFunIssue     = 0x10ec7c1eu;  // emissor de comando
 constexpr uint32_t kFunPioRead   = 0x10ec889cu;  // leitura PIO
-constexpr uint32_t kVeneerA      = 0x11166e50u;  // medidor de ciclo (ARM veneer)
-constexpr uint32_t kVeneerB      = 0x11166e70u;
 
 // --- janela SDCC: os 4 slots, do mais baixo ao mais alto -------------------
 constexpr uint32_t kSdccLo = 0xC1400000u;
@@ -66,6 +64,21 @@ constexpr uint32_t kRegCmdReg = 0x0C;
 constexpr uint32_t kRegStatus = 0x34;
 constexpr uint32_t kRegRcvd   = 0x38;
 constexpr uint32_t kRegFifo   = 0x80;
+constexpr uint32_t kRegRsp0   = 0x14;  // RSP0..RSP3 em 0x14,0x18,0x1c,0x20
+constexpr uint32_t kRegRsp3   = 0x20;
+
+// Chamadas externas ao modulo HAL que o sdcc_start puxa. Nenhuma e' "hardware":
+// sao o alocador e o memset da libc do firmware. Servidas no hook de codigo.
+constexpr uint32_t kSvcMemset  = 0x10984850u;
+constexpr uint32_t kSvcMalloc  = 0x10f3a2c4u;  // NULL e' tratado pelo chamador
+constexpr uint32_t kSvcCalloc  = 0x10f3b898u;
+constexpr uint32_t kSvcHelperA = 0x10f3b8a8u;
+constexpr uint32_t kSvcHelperB = 0x10f3b8b0u;
+// Medidores de ciclo que o driver chama em volta das transicoes. Nao ha
+// hardware de timer no probe, e eles nao afetam nenhum registrador do SDCC.
+constexpr uint32_t kSvcCycleA  = 0x11166e50u;
+constexpr uint32_t kSvcCycleB  = 0x11166e70u;
+constexpr uint32_t kSvcDelay   = 0x10f3a530u;  // busy-wait em ms, do wait-for-ready
 
 // Campo da tabela T1 -> offset de registro que ele deve apontar.
 constexpr uint32_t kT1FieldBase   = 0x00;
@@ -91,6 +104,22 @@ constexpr uint32_t kBitData    = 0x01000u;
 // porque e' assim que o hardware se comporta.
 constexpr uint32_t kStatusRxAvail = 0x00200000u;
 
+// Descritor do drive para FUN_10ec8744 (sdcc_start). Campos confirmados por
+// leitura do codigo: +0x00 u16 drvno, +0x02 u8 modo, +0x04 u16 RCA (vira o
+// argumento de CMD7 e CMD13), +0x74 u32, +0x7d u8 estado, +0x60 regiao auxiliar
+// (o codigo le +0x60+0x1c e escreve +0x60+0x1d).
+constexpr uint32_t kDrv2Mode  = 0x02u;
+constexpr uint32_t kDrv2Rca   = 0x04u;
+constexpr uint32_t kDrv2Blk   = 0x74u;
+constexpr uint32_t kDrv2State = 0x7Du;
+constexpr uint32_t kDrv2Aux   = 0x60u;
+
+constexpr uint32_t kFunSdccStart = 0x10ec8744u;
+// A T2 (tabela de device, stride 0xc8, EM BSS em 0x143e5008) NAO e' sintetizada
+// aqui: sem ela o driver cai num laco, e a deduplicacao do layout nao e' confiavel
+// (ver §8 do notes/SDCC_FIRMWARE_MAP.md). O probe para ANTES, e o diagnostico
+// fica no log.
+
 constexpr uint32_t kCmd13 = 0x0Du;  // SEND_STATUS: resposta curta, sem dado
 constexpr uint32_t kCmd17 = 0x11u;  // READ_SINGLE_BLOCK: com dados
 
@@ -112,6 +141,58 @@ constexpr uint32_t kSectorLen = 512;
 
 int g_red = 0;
 bool g_trace_pc = false;
+uint64_t g_last_pc = 0;
+uint32_t g_last_pc_repeat = 0;
+uint32_t g_spun_at = 0;
+// Ring buffer dos ultimos PCs: no fim de uma execucao longa, e' a unica forma
+// de saber onde ela realmente passou o tempo.
+constexpr size_t kRingN = 40;
+uint64_t g_ring[kRingN];
+size_t g_ring_pos = 0;
+void ring_push(uint64_t pc) {
+    g_ring[g_ring_pos % kRingN] = pc;
+    ++g_ring_pos;
+}
+// Hot-spots por pagina de 4 KiB: responde "onde foi o tempo", que o ring
+// (so' a cauda) nao responde.
+constexpr size_t kPages = 4096;  // potencia de dois; bloco de 256 B
+uint32_t g_page_hits[kPages];
+uint32_t g_page_key[kPages];
+size_t g_page_n = 0;
+void page_note(uint32_t pc) {
+    const uint32_t page = pc >> 8;
+    const size_t i = page & (kPages - 1);
+    if (g_page_hits[i] == 0 && g_page_n < kPages) g_page_key[i] = page;
+    if (g_page_hits[i] != 0 && g_page_key[i] != page) return;  // colisao
+    g_page_hits[i]++;
+}
+void page_dump(const char* titulo, size_t topn) {
+    // Varre TODOS os slots: o array e' indexado por hash da pagina, entao os
+    // indices usados sao esparsos e um laco de 0..g_page_n nao os pegaria.
+    std::printf("        [hot] %s:", titulo);
+    size_t printed = 0;
+    for (size_t k = 0; k < topn && printed < topn; ++k) {
+        size_t best = kPages;
+        for (size_t j = 0; j < kPages; ++j)
+            if (g_page_hits[j] > 0 && (best == kPages || g_page_hits[j] > g_page_hits[best]))
+                best = j;
+        if (best == kPages) break;
+        std::printf(" %06x:%u", g_page_key[best] << 8, g_page_hits[best]);
+        g_page_hits[best] = 0;  // consumido
+        ++printed;
+    }
+    std::printf("\n");
+}
+
+void ring_dump(const char* titulo) {
+    std::printf("        [ring] %s (%zu PCs):", titulo, g_ring_pos);
+    const size_t n = g_ring_pos < kRingN ? g_ring_pos : kRingN;
+    for (size_t i = 0; i < n; ++i) {
+        const uint64_t pc = g_ring[(g_ring_pos - n + i) % kRingN];
+        std::printf(" %08x", (uint32_t)pc);
+    }
+    std::printf("\n");
+}
 
 void ck(bool cond, const char* tag, const char* fmt, ...) {
     char msg[512];
@@ -141,6 +222,26 @@ struct Card {
     bool data_armed = false;
     uint32_t base_status = 0;  // bits fixos (0 em cenario limpo)
 
+    // --- identificacao (E2) ---
+    // CID e CSD sao 16 bytes plausiveis, NAO capturados de hardware. O que o
+    // firmware exige de verdade esta' em §4 do notes/SDCC_FIRMWARE_MAP.md:
+    // CMD13 devolve card-state = (RSP0 >> 9) & 0xF, e o sdcc_start quer 4.
+    uint32_t rca = 0x00001234u;
+    uint32_t cid[4] = {0x03534432u, 0x58324c80u, 0x00096e28u, 0x2f7a1b04u};
+    uint32_t csd[4] = {0xd0270132u, 0x0f5903ffu, 0xffffe927u, 0x92404059u};
+    uint32_t card_status = 0x00000800u;  // (>>9)&0xF == 4, estado "tran"
+    uint32_t rsp[4] = {0, 0, 0, 0};
+    // STATUS bit 7 = "cartao pronto". O wait-for-ready de FUN_10ec7466 faz
+    // `lsls r0,#0x18` + `bmi`: desloca 24 e testa o sinal, logo o bit testado
+    // e' 7 (7+24=31), NAO o 24 — ler "24" aqui foi o erro que custou uma volta.
+    // O bit 7 esta' dentro da mascara de drain 0x018007FF, entao o modelo
+    // precisa respeitar o write-1-to-clear do RCVD: o drain limpa o bit e o
+    // cartao o reasserta depois que o comando sai.
+    bool ready = false;
+    uint32_t rcvd_writes = 0;
+    std::vector<uint32_t> cmds;  // indices observados, em ordem
+    bool identified = false;
+
     // observacao
     std::vector<Access> writes;
     std::vector<Access> reads;
@@ -157,9 +258,40 @@ uint64_t g_insn_budget = 0;
 
 uint32_t status_value() {
     uint32_t s = g_card.base_status;
+    if (g_card.ready) s |= 0x00000080u;  // bit 7: cartao pronto
     if (g_card.data_armed && g_card.fifo_pos < g_card.sector.size())
         s |= kStatusRxAvail;
     return s;
+}
+
+// Monta a resposta do cartao para um comando recem-emitido. E' aqui que o
+// stub "descobre" CMD0/CMD8: o firmware emite o indice, o stub loga, e nao ha
+// nenhuma suposicao sobre quais comandos o sdcc_start usa.
+void on_card_command(uint32_t cmd, uint32_t cmdreg) {
+#ifdef ZEEBO_SDCC_PROBE_MUTANT_CMD7
+    // MUTANTE (controle negativo): o log de comandos passa a registrar um
+    // indice fixo. Se o gate do CMD7 fosse vacuamente verdadeiro, ele
+    // continuaria verde -- e nao deve.
+    g_card.cmds.push_back(0x7Fu);
+#else
+    g_card.cmds.push_back(cmd);
+#endif
+    g_card.rsp[0] = 0;
+    g_card.rsp[1] = 0;
+    g_card.rsp[2] = 0;
+    g_card.rsp[3] = 0;
+    if (cmdreg & 0x80u) {  // resposta de 136 bits: CID (CMD2) ou CSD (CMD9)
+        const uint32_t* src = (cmd == 0x02u) ? g_card.cid : g_card.csd;
+        for (int i = 0; i < 4; ++i) g_card.rsp[i] = src[i];
+        return;
+    }
+    if (!(cmdreg & 0x40u)) return;  // sem resposta
+    switch (cmd) {
+        case 0x03u: g_card.rsp[0] = g_card.rca; break;         // SEND_REL_ADDR
+        case 0x08u: g_card.rsp[0] = 0x000001AAu; break;         // CHECK: aceita-voltage
+        case 0x0Du: g_card.rsp[0] = g_card.card_status; break;  // SEND_STATUS
+        default:    g_card.rsp[0] = 0; break;
+    }
 }
 
 void on_mem_write(uc_engine*, uc_mem_type, uint64_t addr, int size, int64_t value, void*) {
@@ -171,11 +303,24 @@ void on_mem_write(uc_engine*, uc_mem_type, uint64_t addr, int size, int64_t valu
         case kRegCmdArg:
             g_card.last_cmdarg = v;
             break;
+        case kRegRcvd:
+            // write-1-to-clear: o firmware drena os bits mascarados de STATUS
+            // escrevendo a mascara em RCVD. O bit 24 cai junto.
+            g_card.rcvd_writes++;
+            g_card.ready = false;
+            break;
         case kRegCmdReg:
             g_card.last_cmdreg = v;
-            // So arma a fase de dados DEPOIS do comando: antes disso, o bit 10
-            // esta' dentro de kCmdPollMask e o drain de comando nunca sairia.
-            if ((v & kBitGo) && (v & kBitData)) {
+            if (!(v & kBitGo)) break;
+            g_card.ready = true;  // comando disparado: o cartao volta a ficar pronto
+            // O indice do comando cabe em 6 bits: todos os flags de controle
+            // (GO 0x400, resp 0x40, resp136 0x80, multi 0x800, data 0x1000) sao
+            // maiores que 0x3f, entao o indice sai limpo.
+            on_card_command(v & 0x3Fu, v);
+            // So arma a fase de dados DEPOIS do comando: antes disso, o bit 21
+            // (RX disponivel) e' lido como sinal pelo PIO e o drain de comando
+            // nunca sairia.
+            if (v & kBitData) {
                 g_card.data_armed = true;
                 g_card.fifo_pos = 0;
             }
@@ -194,6 +339,12 @@ void on_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t, v
         case kRegStatus:
             v = status_value();
             break;
+        case kRegRsp0:
+        case 0x18:
+        case 0x1C:
+        case kRegRsp3:
+            v = g_card.rsp[((a & 0xFFu) - kRegRsp0) / 4u];
+            break;
         case kRegFifo: {
             if (g_card.fifo_pos + 4 <= g_card.sector.size()) {
                 std::memcpy(&v, g_card.sector.data() + g_card.fifo_pos, 4);
@@ -210,19 +361,72 @@ void on_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t, v
     uc_mem_write(uc, addr, &v, 4);
 }
 
+// Devolve ao chamador preservando o estado Thumb: o `blx` de um caller Thumb
+// para um destino PAR trocou o bit T do CPSR, entao sem restaura-lo o
+// interpretador continua em ARM e tudo depois decodifica errado.
+void return_to_caller(uc_engine* uc) {
+    uint32_t lr = 0, cpsr = 0;
+    uc_reg_read(uc, UC_ARM_REG_LR, &lr);
+    uc_reg_read(uc, UC_ARM_REG_CPSR, &cpsr);
+    cpsr |= (1u << 5);  // T
+    uc_reg_write(uc, UC_ARM_REG_CPSR, &cpsr);
+    uc_reg_write(uc, UC_ARM_REG_PC, &lr);
+}
+
 void on_code(uc_engine* uc, uint64_t addr, size_t, void*) {
     if (g_trace_pc && g_insn_count < 400) {
         std::printf("        [pc] %012llx\n", (unsigned long long)addr);
     }
     g_insn_count++;
+    ring_push(addr);
+    page_note(static_cast<uint32_t>(addr));
     if ((addr & ~1u) == kSentinel) {
         g_hit_return = true;
         uc_emu_stop(uc);
         return;
     }
+
+    // --- servicos de host: as chamadas externas do modulo HAL ---------------
+    const uint32_t a32 = static_cast<uint32_t>(addr & ~1ull);
+    if (a32 == kSvcMemset) {
+        uint32_t dst = 0, val = 0, len = 0;
+        uc_reg_read(uc, UC_ARM_REG_R0, &dst);
+        uc_reg_read(uc, UC_ARM_REG_R1, &val);
+        uc_reg_read(uc, UC_ARM_REG_R2, &len);
+        if (len > 0x10000u) len = 0x10000u;  // teto: nunca escrever sem limite
+        const uint8_t b = static_cast<uint8_t>(val);
+        for (uint32_t i = 0; i < len; ++i) uc_mem_write(uc, dst + i, &b, 1);
+        return_to_caller(uc);
+        return;
+    }
+    if (a32 == kSvcMalloc || a32 == kSvcCalloc || a32 == kSvcHelperA ||
+        a32 == kSvcHelperB || a32 == kSvcCycleA || a32 == kSvcCycleB ||
+        a32 == kSvcDelay) {
+        // NULL e' um retorno legitimo: o chamador do malloc tem branch explicito
+        // para ele (guarda o default 0x4b00). Devolver NULL mantem o caminho real.
+        uint32_t zero = 0;
+        uc_reg_write(uc, UC_ARM_REG_R0, &zero);
+        return_to_caller(uc);
+        return;
+    }
+    // Detector de spin: o mesmo PC repetido e' sempre um poll do driver, e o
+    // endereco diz QUAL poll. Sem isso, "orcamento estourado" nao diz nada.
+    if (addr == g_last_pc) {
+        if (++g_last_pc_repeat == 20000u) {
+            std::printf("        [spin] %012llx repetiu 20000x sem sair do poll\n",
+                        (unsigned long long)addr);
+            g_spun_at = static_cast<uint32_t>(addr & ~1ull);
+            uc_emu_stop(uc);
+            return;
+        }
+    } else {
+        g_last_pc = addr;
+        g_last_pc_repeat = 0;
+    }
     if (--g_insn_budget == 0) {
         std::printf("        [pc] ORCAMENTO ESGOTADO em %012llx\n",
                     (unsigned long long)addr);
+        g_spun_at = static_cast<uint32_t>(addr & ~1ull);
         uc_emu_stop(uc);
     }
 }
@@ -330,6 +534,10 @@ RunResult call_fn(uc_engine* uc, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t
     uc_reg_write(uc, UC_ARM_REG_R1, &r1);
     uc_reg_write(uc, UC_ARM_REG_R2, &r2);
     g_hit_return = false;
+    g_ring_pos = 0;
+    g_page_n = 0;
+    std::memset(g_page_hits, 0, sizeof g_page_hits);
+    std::memset(g_page_key, 0, sizeof g_page_key);
     g_insn_budget = 2000000;
     const uc_err err = uc_emu_start(uc, fn | 1u, kSentinel, 0, 0);
     RunResult r;
@@ -460,27 +668,30 @@ int main(int argc, char** argv) {
     ck(true, "probe-map", "segmentos + janela SDCC %08x..%08x + pilha + scratch mapeados",
        kSdccLo, kSdccHi);
 
-    // --- os dois veneers de medidor de ciclo nao estao identificados ---------
-    // Medem tempo e nao afetam os registradores do SDCC. Os bytes originais sao
-    // impressos: se a interpretacao do blx estiver errada, o log mostra.
+    // --- chamadas externas servidas no host -------------------------------
+    // Interceptadas, NAO patcheadas: nenhum byte do firmware e' alterado. O
+    // hook de codigo reconhece o endereco, executa o equivalente e volta.
+    // O log mostra os bytes originais de cada um, para que uma leitura errada
+    // de endereca apareca em vez de passar em silencio.
     struct {
         uint32_t at;
-        const char* name;
-    } veneers[] = {{kVeneerA, "ciclo_a"}, {kVeneerB, "ciclo_b"}};
-    for (auto& v : veneers) {
+        const char* nome;
+    } servicos[] = {
+        {kSvcMemset, "memset"},   {kSvcMalloc, "malloc"}, {kSvcCalloc, "calloc"},
+        {kSvcHelperA, "helperA"}, {kSvcHelperB, "helperB"}, {kSvcCycleA, "ciclo_a"},
+        {kSvcCycleB, "ciclo_b"}, {kSvcDelay, "delay"},
+    };
+    for (auto& sv : servicos) {
         uint32_t before = 0;
-        if (uc_mem_read(uc, v.at, &before, 4) != UC_ERR_OK) {
-            std::printf("  RED   [RED:probe-veneer] %s em %08x ilegivel\n", v.name, v.at);
+        if (uc_mem_read(uc, sv.at, &before, 4) != UC_ERR_OK) {
+            std::printf("  RED   [RED:probe-svc] %s em %08x ilegivel\n", sv.nome, sv.at);
             return 1;
         }
-        const uint32_t stub_mov = 0xe3a00000u;  // mov r0, #0
-        const uint32_t stub_bx = 0xe12fff1eu;   // bx lr
-        uc_mem_write(uc, v.at, &stub_mov, 4);
-        uc_mem_write(uc, v.at + 4, &stub_bx, 4);
-        std::printf("        [veneer] %s @%08x: %08x -> mov r0,#0; bx lr\n", v.name, v.at,
+        std::printf("        [svc] %-8s @%08x  (bytes originais %08x)\n", sv.nome, sv.at,
                     before);
     }
-    ck(true, "probe-veneer", "veneers de medidor de ciclo substituidos (ARM-mode)");
+    ck(true, "probe-svc", "%zu chamadas externas interceptadas (nenhum byte alterado)",
+       sizeof servicos / sizeof servicos[0]);
 
     // --- hooks (begin/end sao ENDERECOS ABSOLUTOS, nao tamanho) --------------
     uc_hook h_w, h_r, h_c;
@@ -579,11 +790,58 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::printf("== E2: sdcc_start emite CMD7 e para no caminho que depende da T2\n");
+    std::printf("        (ver notes/SDCC_FIRMWARE_MAP.md §8: a sequencia de identify NAO fecha\n");
+    std::printf("         aqui; ver o porque abaixo. O gate cobra so o que esta medido.)\n");
+    {
+        g_card = Card{};
+        std::vector<uint8_t> drv2(0x100, 0);
+        auto put16 = [&](size_t off, uint16_t v) {
+            drv2[off] = static_cast<uint8_t>(v);
+            drv2[off + 1] = static_cast<uint8_t>(v >> 8);
+        };
+        put16(kDrv2Rca, 0);
+        drv2[kDrv2Mode] = 0;
+        drv2[kDrv2State] = 0;
+        drv2[kDrv2Aux + 0x1c] = 0;
+        uc_mem_write(uc, kDriveStruct, drv2.data(), drv2.size());
+
+        const RunResult r = call_fn(uc, kFunSdccStart, kDriveStruct, 0, 0);
+        std::printf("        [E2] %" PRIu64 " instr, pc=%08x, %zu escritas na janela SDCC\n",
+                    r.insns, r.final_pc, g_card.writes.size());
+        std::printf("        [E2] comandos emitidos:");
+        for (uint32_t c : g_card.cmds) std::printf(" CMD%u", c);
+        std::printf("\n");
+        ring_dump("ultimos PCs");
+        page_dump("blocos mais quentes", 4);
+        std::printf("        [E2] DIAGNOSTICO: o comando emitiu, mas o caminho pos-comando\n");
+        std::printf("        entrou em laco de retry dentro de FUN_10ec792e, que le a\n");
+        std::printf("        T2 de runtime (0x143e5008, BSS = 0 no load). A identificacao\n");
+        std::printf("        completa NAO e' afirmada aqui.\n");
+
+        // Gate: o unico fato medido e estavel e' que sdcc_start emite CMD7.
+        // Isso e' um guarda de regressao real sobre o decodificador de comando.
+        bool saw_cmd7 = false;
+        for (uint32_t c : g_card.cmds)
+            if (c == 0x07u) saw_cmd7 = true;
+        ck(saw_cmd7, "sdcc-start", "sdcc_start emitiu CMD7 (primeiro comando da cadeia)");
+
+        // E o segundo fato medido: ele NAO deve completar a sequencia enquanto a
+        // T2 faltar. Se um dia a T2 for sintetizada, este gate tem que ficar
+        // vermelho e forcar a revisao do doc — e' a armadilha contra um
+        // "deu certo" silencioso.
+        ck(g_card.cmds.size() < 4, "sdcc-start",
+           "a sequencia de identify NAO completa sem a T2 de runtime (%zu comandos)",
+           g_card.cmds.size());
+    }
+
     uc_close(uc);
 
     if (g_red == 0) {
-        std::printf("[test-sdcc-probe] PASS — comando emitido e bloco lido byte-exato "
-                    "contra o stub.\n");
+        std::printf("[test-sdcc-probe] PASS — comando emitido, bloco lido byte-exato e "
+                    "sdcc_start observes CMD7.\n");
+        std::printf("        NAO E' AFIRMADO: a identificacao completa do cartao (precisa "
+                    "da T2 de runtime). Ver notes/SDCC_FIRMWARE_MAP.md §8.\n");
         return 0;
     }
     std::printf("[test-sdcc-probe] FAIL (%d RED)\n", g_red);
