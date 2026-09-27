@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <unicorn/unicorn.h>
 #include "gpu/igl_hook.h"   // zeebo::gpu::GuestMachine (ponte GL ES -> IglHook)
+#include "zeebo_sdcard.h"   // leitor host-side da imagem do cartao SD (fs:/card0/)
 
 namespace zeebo::zeetris {
 
@@ -78,6 +79,19 @@ struct ZeetrisContext {
     std::map<uint32_t, OpenFileInfo> open_files;
     uint32_t file_open_calls = 0;
     uint32_t file_read_calls = 0;
+
+    // Cartao SD: imagem raw (MBR + FAT) montada sob demanda e servida em
+    // fs:/card0/ pelo IFileMgr. O caminho vem de ZEEBO_SDIMG; sem env o cartao
+    // simplesmente nao existe e todo fs:/card0/ devolve "nao encontrado"
+    // (fail-closed: nunca cai no mapeamento data/ do host por acidente).
+    std::string sd_img_path;   // preenchido em ensure_sd()
+    std::string sd_err;        // motivo da ultima falha de montagem
+    sd::SdImage sd_img;
+    sd::FatVolume sd_vol;
+    bool sd_tried = false;     // ensure_sd() roda UMA vez por contexto
+    bool sd_ok = false;
+    uint32_t sd_open_calls = 0;  // opens que vieram da imagem do cartao
+    uint32_t sd_read_bytes = 0;  // bytes lidos da imagem do cartao
 
     // Callback de áudio PCM emitido pelo IMedia::Play
     std::function<void(const int16_t* pcm, size_t count, int sample_rate, int channels)> on_audio_play;
@@ -615,18 +629,14 @@ public:
                 std::string fname = read_c_string(uc, name_addr);
                 ctx->file_open_calls++;
 
-                // Resolve caminho no host
-                std::string host_path = fname;
-                // Normaliza prefixo "data/" ou "data\"
-                if (host_path.rfind("data/", 0) == 0 || host_path.rfind("data\\", 0) == 0) {
-                    host_path = ctx->data_dir + "/" + host_path.substr(5);
-                } else if (host_path.find('/') == std::string::npos && host_path.find('\\') == std::string::npos) {
-                    host_path = ctx->data_dir + "/" + host_path;
-                }
+                // Resolve: fs:/card0/* vem da imagem do cartao, o resto do
+                // host (mapeamento data/ historico).
+                GuestFile gf = guest_file(ctx, fname, /*want_bytes=*/true);
+                if (gf.is_dir) gf.found = false;  // diretorio nao abre como arquivo
 
-                auto file_bytes = load_file(host_path);
+                auto file_bytes = std::move(gf.bytes);
                 u32 file_handle = 0;
-                if (!file_bytes.empty()) {
+                if (gf.found) {
                     uint32_t handle_idx = ctx->open_files.size();
                     file_handle = FILE_OBJ_BASE_VA + handle_idx * 0x100u;
                     u32 f_vt = FILE_VTBL_VA;
@@ -638,10 +648,10 @@ public:
                     of.position = 0;
                     ctx->open_files[file_handle] = std::move(of);
                     std::printf("[IFileMgr] OpenFile('%s' -> '%s', size=%zu) => 0x%08x\n",
-                                fname.c_str(), host_path.c_str(), ctx->open_files[file_handle].data.size(), file_handle);
+                                fname.c_str(), gf.where.c_str(), ctx->open_files[file_handle].data.size(), file_handle);
                 } else {
                     std::printf("[IFileMgr] OpenFile('%s' -> '%s') FALHOU (arquivo nao encontrado)\n",
-                                fname.c_str(), host_path.c_str());
+                                fname.c_str(), gf.where.c_str());
                 }
                 uc_reg_write(uc, UC_ARM_REG_R0, &file_handle);
                 uc_reg_write(uc, UC_ARM_REG_PC, &lr);
@@ -649,15 +659,9 @@ public:
                 u32 name_addr = 0;
                 uc_reg_read(uc, UC_ARM_REG_R1, &name_addr);
                 std::string fname = read_c_string(uc, name_addr);
-                std::string host_path = fname;
-                if (host_path.rfind("data/", 0) == 0 || host_path.rfind("data\\", 0) == 0) {
-                    host_path = ctx->data_dir + "/" + host_path.substr(5);
-                } else if (host_path.find('/') == std::string::npos && host_path.find('\\') == std::string::npos) {
-                    host_path = ctx->data_dir + "/" + host_path;
-                }
-                std::ifstream f(host_path, std::ios::binary);
-                u32 ret = f.good() ? 0u : 1u;
-                std::printf("[IFileMgr] Test('%s' -> '%s') => %u\n", fname.c_str(), host_path.c_str(), ret);
+                GuestFile gf = guest_file(ctx, fname, /*want_bytes=*/false);
+                u32 ret = gf.found ? 0u : 1u;
+                std::printf("[IFileMgr] Test('%s' -> '%s') => %u\n", fname.c_str(), gf.where.c_str(), ret);
                 uc_reg_write(uc, UC_ARM_REG_R0, &ret);
                 uc_reg_write(uc, UC_ARM_REG_PC, &lr);
             } else if (slot == 3 && ctx) { // GetInfo(IFileMgr* po, const char* pszName, FileInfo* pInfo)
@@ -665,17 +669,11 @@ public:
                 uc_reg_read(uc, UC_ARM_REG_R1, &name_addr);
                 uc_reg_read(uc, UC_ARM_REG_R2, &pInfo);
                 std::string fname = read_c_string(uc, name_addr);
-                std::string host_path = fname;
-                if (host_path.rfind("data/", 0) == 0 || host_path.rfind("data\\", 0) == 0) {
-                    host_path = ctx->data_dir + "/" + host_path.substr(5);
-                } else if (host_path.find('/') == std::string::npos && host_path.find('\\') == std::string::npos) {
-                    host_path = ctx->data_dir + "/" + host_path;
-                }
-                std::ifstream f(host_path, std::ios::binary | std::ios::ate);
+                GuestFile gf = guest_file(ctx, fname, /*want_bytes=*/false);
                 u32 ret = 1;
-                if (f.good() && pInfo != 0) {
+                if (gf.found && pInfo != 0) {
                     ret = 0;
-                    u32 size = static_cast<u32>(f.tellg());
+                    u32 size = static_cast<u32>(gf.size);
                     u8 attrib = 0;
                     u32 date = 0;
                     uc_mem_write(uc, pInfo + 0, &attrib, 1);
@@ -685,7 +683,7 @@ public:
                     std::strncpy(name_buf, fname.c_str(), 63);
                     uc_mem_write(uc, pInfo + 12, name_buf, 64);
                 }
-                std::printf("[IFileMgr] GetInfo('%s' -> '%s') => ret=%u\n", fname.c_str(), host_path.c_str(), ret);
+                std::printf("[IFileMgr] GetInfo('%s' -> '%s') => ret=%u\n", fname.c_str(), gf.where.c_str(), ret);
                 uc_reg_write(uc, UC_ARM_REG_R0, &ret);
                 uc_reg_write(uc, UC_ARM_REG_PC, &lr);
             } else if (slot == 8) { // GetFreeSpace(IFileMgr* po, uint32* pdwTotal)
@@ -815,6 +813,101 @@ public:
                     type, (unsigned long long)address, pc, lr, r1, r2, r3);
         std::fflush(stdout);
         return false;
+    }
+
+    // ---- fs:/card0/ (seam do cartao SD) -----------------------------------
+    //
+    // Monta a imagem do cartao uma unica vez por contexto. Env ausente ou
+    // imagem invalida = cartao ausente (fail-closed, o motivo fica em sd_err).
+    static void ensure_sd(ZeetrisContext* ctx) {
+        if (!ctx || ctx->sd_tried) return;
+        ctx->sd_tried = true;
+        const char* p = std::getenv("ZEEBO_SDIMG");
+        if (p == nullptr || p[0] == '\0') {
+            ctx->sd_err = "ZEEBO_SDIMG ausente (sem cartao)";
+            return;
+        }
+        ctx->sd_img_path = p;
+        if (!ctx->sd_img.open_file(ctx->sd_img_path)) {
+            ctx->sd_err = ctx->sd_img.error();
+            return;
+        }
+        if (!ctx->sd_vol.mount_auto(ctx->sd_img)) {
+            ctx->sd_err = ctx->sd_vol.error();
+            return;
+        }
+        ctx->sd_ok = true;
+    }
+
+    // O que um caminho do guest resolve para. Nada aqui e' "descoberto" a
+    // partir do host: fs:/card0/* so vem da imagem do cartao, o resto mantem o
+    // mapeamento data/ historico. `want_bytes=false` consulta tamano/existencia
+    // sem carregar o arquivo (usado por IFileMgr::Test/GetInfo).
+    struct GuestFile {
+        bool found = false;
+        bool is_dir = false;
+        bool from_sd = false;
+        std::string where;          // rotulo do log
+        uint64_t size = 0;
+        std::vector<uint8_t> bytes; // so quando want_bytes
+    };
+
+    static GuestFile guest_file(ZeetrisContext* ctx, const std::string& fname, bool want_bytes) {
+        GuestFile r;
+        if (sd::is_card0_path(fname)) {
+            ensure_sd(ctx);
+            const std::string rel = sd::strip_card0_prefix(fname);
+            r.from_sd = true;
+            r.where = "sd:" + rel;
+            if (!ctx->sd_ok) {
+                r.where += " (" + ctx->sd_err + ")";
+                return r;
+            }
+            sd::DirEntry e;
+            if (!ctx->sd_vol.stat(rel, &e)) {
+                r.where += " (" + ctx->sd_vol.error() + ")";
+                return r;
+            }
+            r.found = true;
+            r.is_dir = e.is_dir;
+            r.size = e.size;
+            if (want_bytes && !e.is_dir) {
+                ctx->sd_open_calls++;
+                if (ctx->sd_vol.read_file(rel, &r.bytes)) {
+                    r.size = r.bytes.size();
+                    ctx->sd_read_bytes += static_cast<uint32_t>(r.bytes.size());
+                } else {
+                    r.where += " (" + ctx->sd_vol.error() + ")";
+                    r.bytes.clear();
+                    r.found = false;
+                    r.size = 0;
+                }
+            }
+            return r;
+        }
+
+        std::string host_path = fname;
+        if (host_path.rfind("data/", 0) == 0 || host_path.rfind("data\\", 0) == 0) {
+            host_path = ctx->data_dir + "/" + host_path.substr(5);
+        } else if (host_path.find('/') == std::string::npos &&
+                   host_path.find('\\') == std::string::npos) {
+            host_path = ctx->data_dir + "/" + host_path;
+        }
+        r.where = host_path;
+        std::ifstream f(host_path, std::ios::binary | std::ios::ate);
+        if (!f.good()) return r;
+        r.found = true;
+        r.size = static_cast<uint64_t>(f.tellg());
+        if (want_bytes) {
+            f.close();
+            r.bytes = load_file(host_path);
+            // Contrato historico do OpenFile: arquivo vazio == nao encontrado.
+            if (r.bytes.empty()) {
+                r.found = false;
+                r.size = 0;
+            }
+        }
+        return r;
     }
 
     static std::vector<u8> load_file(const std::string& path) {

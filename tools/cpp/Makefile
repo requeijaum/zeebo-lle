@@ -941,6 +941,78 @@ test-clean-hygiene:
 	python3 test_binary_ignore_hygiene.py
 
 # ---------------------------------------------------------------------------
+# Cartao SD (branch sdcard-support) — leitor host-side de imagem raw
+# (MBR + FAT12/16/32 + LFN), fail-closed, e o seam fs:/card0/ do IFileMgr do
+# ZeetrisRunner. Nenhum codigo SD/MMC nem FAT existia no repo antes disto.
+#
+# Tier A (clean-clone-safe): bateria sintetica montada em memoria + o seam de
+#   roteamento do sentinel. Os controles mutacionais reprovariam um parser que
+#   ignora o MBR, um decodificador LFN ingenuo e um seam que serve a NAND
+#   (fs:/mcp/) a partir da imagem do cartao.
+# Tier B: a imagem hostil real evil_sd_v1.zip do projeto 61u.key-crack.
+#   Sem ela -> exit 77 (SKIP), nunca PASS silencioso.
+# ---------------------------------------------------------------------------
+ZEEBO_SDIMG ?= /tmp/evil.raw
+
+test_sdcard: test_sdcard.cpp zeebo_sdcard.h
+	$(CXX) $(CXXFLAGS) -o $@ test_sdcard.cpp
+
+# Mutante + tag esperada no stdout: se o RED vier de outro motivo, o gate tambem
+# reprova (o teste nao pode "falhar certo" por acidente).
+define sdcard_mutant_red
+	@$(CXX) $(CXXFLAGS) -D$(1)=1 -o test_sdcard_mutant test_sdcard.cpp
+	@out=$$(./test_sdcard_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcard_mutant; \
+	if [ $$rc -eq 0 ]; then \
+	  echo "FAIL: mutante $(1) passou inesperadamente (gate não é honesto)"; exit 1; \
+	fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:$(2)'; then \
+	  echo "FAIL: mutante $(1) ficou vermelho mas não por $(2) (motivo errado)"; \
+	  printf '%s\n' "$$out"; exit 1; \
+	fi; \
+	echo "OK: mutante $(1) fica vermelho em $(2) (RED reproduzido)"
+endef
+
+test-sdcard: test_sdcard
+	./test_sdcard
+	@# 1) montar direto do LBA0 ignora MBR e limite da particao
+	$(call sdcard_mutant_red,ZEEBO_SD_MUTANT_NO_MBR,md-mount)
+	@# 2) offset ingênuo do LFN (1+k*2) decodifica nome lixo
+	$(call sdcard_mutant_red,ZEEBO_SD_MUTANT_LFN_OFFSETS,md-lfn-name)
+	@# 3) sem checksum o LFN forjado passa -> cadeia do diretorio aceitavel
+	$(call sdcard_mutant_red,ZEEBO_SD_MUTANT_LFN_CHECKSUM,md-fc-lfn-checksum)
+
+test_sdcard_seam: test_sdcard_seam.cpp zeebo_zeetris_runner.h zeebo_sdcard.h
+	$(CXX) $(CXXFLAGS) -o $@ test_sdcard_seam.cpp -lunicorn
+
+test-sdcard-seam: test_sdcard_seam test_sdcard
+	@./test_sdcard --write-img=./test_sdcard_seam.img
+	@./test_sdcard_seam ./test_sdcard_seam.img; rc=$$?; \
+	if [ $$rc -ne 0 ]; then rm -f ./test_sdcard_seam.img; exit $$rc; fi
+	@# O seam tem que distinguir fs:/card0/ de fs:/mcp/ (NAND): mutante que
+	@# derruba o primeiro segmento DEVE deixar seam-mcp vermelho.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SD_MUTANT_CARD0_MCP=1 -o test_sdcard_seam_mutant \
+	  test_sdcard_seam.cpp -lunicorn
+	@out=$$(./test_sdcard_seam_mutant ./test_sdcard_seam.img 2>&1); rc=$$?; \
+	rm -f test_sdcard_seam_mutant ./test_sdcard_seam.img; \
+	if [ $$rc -eq 0 ]; then \
+	  echo "FAIL: mutante CARD0-MCP passou inesperadamente (seam não é fail-closed)"; exit 1; \
+	fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:seam-mcp'; then \
+	  echo "FAIL: mutante CARD0-MCP ficou vermelho mas não por seam-mcp (motivo errado)"; \
+	  printf '%s\n' "$$out"; exit 1; \
+	fi; \
+	echo "OK: mutante CARD0-MCP fica vermelho em seam-mcp (RED reproduzido)"
+
+# Tier B: imagem hostil real (256 MiB, MBR+FAT32, LFN de 200 chars).
+# Sem ela -> exit 77 (SKIP); o agregado nunca a converte em PASS.
+test-sdcard-evil: test_sdcard
+	@./test_sdcard --evil=$(ZEEBO_SDIMG); rc=$$?; \
+	if [ $$rc -eq 0 ]; then echo "test-sdcard-evil: PASS (imagem hostil montada e lida)"; \
+	elif [ $$rc -eq 77 ]; then echo "test-sdcard-evil: SKIP (exit 77, $(ZEEBO_SDIMG) ausente)"; \
+	else echo "test-sdcard-evil: FAIL (rc=$$rc)"; exit 1; fi
+
+# ---------------------------------------------------------------------------
 # QW99 Part 1 — truthful test tiers. The aggregate `check` mixes two classes of
 # gate: (A) clean-clone-safe gates that need NO proprietary NAND, and (B) gates
 # that require the user's working NAND (nand/*.bin, gitignored, absent in a
@@ -966,7 +1038,7 @@ FIRMWARE_TARGETS := test test-zwheel-preview test-rex test-zwheel test-efs2-fs t
 check-fast: test-clean-hygiene test-efs2apps test-gpu test-qdsp5 test-input \
        test-cli \
        test_l4_mmu test_l4_mmu_uc test_shared_memory test_l4_kip_trap test_l4_mmu_txn test_l4_thread_table test_l4_thread_ctx test_l4_mmu_revoke test_l4_space_map test_l4_space_switch test_l4_deferred_space_switch test_l4_base_ext_activate test_l4_thread_sid_ctx test_exregs_activation test_l4_ipc_msgtag test_l4_ipc_dispatch test_brew_mif test_brew_mod_entry test_brew_timer test_zeetris_runner_contract zeebo_bootinfo_harness test_audio_sink test_audio_lifetime test_elf_bounds test_nand_relocator_bounds test_video_mmio test_mddi_scanout test_jit_code_hook test_efs2_module_guard test_jit_fault_report test_jit_lockstep test_jit_cp15 test_jit_unaligned_ldr test_jit_cp15_reset test_jit_lost_write test_jit_unmapped_asymmetry test_jit_cp15_tlb_lockdown test_jit_ldm_usr_rfe test_vtlb_remap_asymmetry test_uc_cpu_model_order test_rex_literal_pool test_pc_rel_reg_offset test_jt_pc_load_hook test_elf_pa_load test_rodata_probe_control test_split_id_bss_clobber test_slide_detector test_control_server test_save_state \
-       test_probe_registry test-txn test-intr-pc-resume test-mapcontrol-frame-resume test-threadspace-frame-resume test-exregs-frame-resume test-svc-thumb-resume test-exregs-ig-naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test-module-gate test-vic-irq test-linux-vic test-linux-keys test-linux-boot-selftest test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0
+       test_probe_registry test-txn test-intr-pc-resume test-mapcontrol-frame-resume test-threadspace-frame-resume test-exregs-frame-resume test-svc-thumb-resume test-exregs-ig-naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test-module-gate test-vic-irq test-linux-vic test-linux-keys test-linux-boot-selftest test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0 test-sdcard test-sdcard-seam
 	./test_applet_dispatch
 	./test_applet_exec_perm
 	./test_zeetris_runner_contract
@@ -1066,7 +1138,7 @@ check-linux-boot: test-linux-boot test-linux-hid
 	@echo "[check-linux-boot] PASS — boot de Linux real + teclado HID verdes."
 
 # check-full — everything: Tier A then Tier B. Needs the working NAND.
-check-full: check-fast check-linux-boot check-firmware
+check-full: check-fast check-linux-boot check-firmware test-sdcard-evil
 	@echo "[check-full] PASS — Tier A + Tier B all green."
 
 # check — historical full aggregate, kept == check-full for CI/caller compat.
@@ -1078,13 +1150,13 @@ clean:
 	      test_save_state test_audio_sink test_audio_lifetime test_elf_bounds test_nand_relocator_bounds test_video_mmio test_mddi_scanout test_shared_memory test_brew_mod_entry test_jit_code_hook test_jit_fault_report test_jit_lockstep test_jit_cp15 test_jit_unaligned_ldr test_jit_cp15_reset test_jit_lost_write test_jit_unmapped_asymmetry test_jit_cp15_tlb_lockdown test_jit_ldm_usr_rfe test_vtlb_remap_asymmetry test_uc_cpu_model_order test_rex_literal_pool test_pc_rel_reg_offset test_jt_pc_load_hook test_elf_pa_load test_rodata_probe_control test_split_id_bss_clobber test_slide_detector test_control_server test_l4_mmu test_l4_mmu_uc test_l4_mmu_revoke test_l4_space_map test_l4_thread_ctx test_l4_kip_trap test_l4_mmu_txn test_l4_thread_table test_exregs_activation test_l4_ipc_msgtag test_l4_ipc_dispatch test_brew_mif test_brew_timer test_l4_space_switch test_l4_base_ext_share test_l4_base_ext_activate test_l4_thread_sid_ctx test_l4_deferred_space_switch \
 	      zeebo_zwheel_harness zeebo_efs2apps zeebo_rex_harness \
 	      zeebo_input_harness test_efs2_fs zeebo_partition zeebo_elf zeebo_boot zeebo_bootinfo_harness \
-	      zeebo_lle_txn_probe test_probe_registry test_cli_paths test_intr_pc_resume test_mapcontrol_frame_resume test_threadspace_frame_resume test_exregs_frame_resume test_svc_thumb_resume test_exregs_ig_naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test_module_gate test_module_gate_mutant test_vic_irq test_gpt_timer test_proccomm test_proccomm_integration test_proccomm_production_order test_peripheral_bus test_dd1a_diag test_efs2_module_guard test_efs2_module_guard_mutant test_efs2_guard_real test_zeetris_ishell test_zeetris_lifecycle test_zeetris_live_shell test_zeetris_shell_provenance test_zeetris_shell_semantics test_zeetris_full_lifecycle test_zeetris_runner test_zeetris_playable test_linux_boot test_o3_baremetal test_linux_mmu_contract test_zeetris_runner_contract *.o
+	      zeebo_lle_txn_probe test_probe_registry test_cli_paths test_intr_pc_resume test_mapcontrol_frame_resume test_threadspace_frame_resume test_exregs_frame_resume test_svc_thumb_resume test_exregs_ig_naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test_module_gate test_module_gate_mutant test_vic_irq test_gpt_timer test_proccomm test_proccomm_integration test_proccomm_production_order test_peripheral_bus test_dd1a_diag test_efs2_module_guard test_efs2_module_guard_mutant test_efs2_guard_real test_zeetris_ishell test_zeetris_lifecycle test_zeetris_live_shell test_zeetris_shell_provenance test_zeetris_shell_semantics test_zeetris_full_lifecycle test_zeetris_runner test_zeetris_playable test_linux_boot test_o3_baremetal test_linux_mmu_contract test_zeetris_runner_contract test_sdcard test_sdcard_mutant test_sdcard_seam test_sdcard_seam_mutant test_sdcard_seam.img *.o
 	rm -rf testkit/build
 	rm -f test_qdsp5_doorbell_probe
 	$(MAKE) -C qdsp5 -f Makefile.qdsp5 clean
 	$(MAKE) -C gpu -f Makefile.gpu clean
 
-.PHONY: test-linux-vic test-linux-keys test-linux-hid check-linux-boot all check check-fast check-firmware check-full test test-cli clean test-qdsp5-doorbell-probe clean-qdsp5-doorbell-probe test-mddi-scanout test-zeetris-lifecycle test-zeetris-runner test-zeetris-playable test-zeetris-playable-selftest test-linux-boot test-linux-boot-selftest test-o3-baremetal test-o3-baremetal-selftest test-linux-mmu-contract test-linux-mmu-contract-selftest gpu test-gpu test-qdsp5 test-zwheel test-rex test-core1 test-zwheel-preview test-efs2-zwheel test-efs2-zwheel-loop test-efs2-game-reksio test-debug-agent test-input test-efs2-fs test-bootinfo-real test-txn test-clean-hygiene test-module-gate test-vic-irq test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0 test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-full-lifecycle test-zeetris-runner-contract test-efs2-module-guard test-efs2-guard-real
+.PHONY: test-linux-vic test-linux-keys test-linux-hid check-linux-boot all check check-fast check-firmware check-full test test-cli clean test-qdsp5-doorbell-probe clean-qdsp5-doorbell-probe test-mddi-scanout test-zeetris-lifecycle test-zeetris-runner test-zeetris-playable test-zeetris-playable-selftest test-linux-boot test-linux-boot-selftest test-o3-baremetal test-o3-baremetal-selftest test-linux-mmu-contract test-linux-mmu-contract-selftest gpu test-gpu test-qdsp5 test-zwheel test-rex test-core1 test-zwheel-preview test-efs2-zwheel test-efs2-zwheel-loop test-efs2-game-reksio test-debug-agent test-input test-efs2-fs test-bootinfo-real test-txn test-clean-hygiene test-module-gate test-vic-irq test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0 test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-full-lifecycle test-zeetris-runner-contract test-efs2-module-guard test-efs2-guard-real test-sdcard test-sdcard-seam test-sdcard-evil
 zeebo_partition: zeebo_partition.cpp zeebo_devices.h
 	$(CXX) $(CXXFLAGS) -o $@ zeebo_partition.cpp -lunicorn
 
