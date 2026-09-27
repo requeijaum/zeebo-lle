@@ -350,3 +350,27 @@ Falta o byte count, que depende de `sub_entrada+0x68` e de `[r4+2] == 4`.
 O E3 e' DIAGNOSTICO, sem gate: testo as 4 rotacoes de argumentos de pilha e
 mostro que nenhuma emite comando. Assumir a posicao do descritor na pilha seria
 medir meu palpite — o mesmo defeito do gate de "card-state 4".
+
+
+## Atualizacao 3: a read entry ALCANCA o emissor (gate sdcc-read2)
+
+Tres portoes abertos, todos nomeados no codigo:
+
+1. **`sub_entrada+0xb4`**, nao o registro do pool. `0x10ec7db4` faz
+   `ldr r0,[r7,#0x34]` com `r7 = sub+0x80`; como `r7` e' um ENDERECO (nao um
+   ponteiro desreferenciado), o campo lido e' `sub+0xb4`. Eu escrevia no
+   registro do pool. Endereco de campo so' se le do dataflow que o consome.
+2. **block size num local nao inicializado**: `0x10ec7dbe`/`0x10ec7de4` leem
+   `[sp+0x10]` do frame de `0x10ec7d40` e nada escreve la. Entra em
+   `muls r6, contagem, [sp+0x10]`. Endereco deterministico
+   (`sp - 0x44 - 0x28 + 0x10`); semeado 512.
+3. **contagem em `sub_entrada+0x68`** (`0x10ec7de0`), quando `sub[2] != 4`.
+
+Efeito: a read entry desce ate `0x10ec7ca0`, o emissor. Gate `sdcc-read2`
+exige o alcance, e o mutante `NO_COUNT` reprova nele (7 mutantes no probe).
+
+**Falta:** `r4` chega a 0 dentro da camada de bus
+(`0x10ec74cc -> 0x108e5cba -> 0x106eb294 -> 0x1014e802`), e a completion
+assincrona (`0x10c9716e`, callback de conclusao) e' servico de plataforma que o
+probe stuba. E' um degrau maior que o anterior, e as tabelas de funcao dessas
+regioes sao as mesmas da vtable ainda nao localizada — as duas buscas convergem.

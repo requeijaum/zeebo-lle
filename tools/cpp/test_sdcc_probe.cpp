@@ -43,7 +43,8 @@ constexpr uint32_t kSeg11Vaddr = 0x1013a000u;
 constexpr uint32_t kGlobalT1     = 0x10a6ed0cu;
 constexpr uint32_t kExpectT1Base = 0x10e1a89cu;
 constexpr uint32_t kT1Stride     = 0x6cu;
-constexpr uint32_t kFunIssue     = 0x10ec7c1eu;  // emissor de comando
+constexpr uint32_t kFunIssue     = 0x10ec7c1eu;  // encoder do CMDREG
+constexpr uint32_t kFunIssue2    = 0x10ec7ca0u;  // wrapper que chama o encoder
 constexpr uint32_t kFunPioRead   = 0x10ec889cu;  // leitura PIO
 // A read entry, achada por chamadores de 0x10ec889c e 0x10ec885c (ambos
 // chamados de dentro dela). Ver o bloco E3.
@@ -85,6 +86,10 @@ constexpr uint32_t kSvcDelay   = 0x10f3a530u;  // busy-wait em ms, do wait-for-r
 // Lock/unlock do device instance. Um objeto de lock zerado no BSS e' a causa
 // classica de laco APARENTE sem chamada nenhuma (a primitiva de lock gira), que e
 // exatamente a assinatura do hot-spot medido: 430 mil instrucoes, zero chamadas.
+// Servicios que a read entry (0x10ec8dd2) alcanca via 0x10ec7d40. Nao fazem
+// parte do modelo do cartao: sao camada de plataforma. stubados como os outros.
+constexpr uint32_t kSvcNewA    = 0x10d412b4u;
+constexpr uint32_t kSvcNewB    = 0x10c9716eu;
 constexpr uint32_t kSvcLock    = 0x10d4216cu;
 constexpr uint32_t kSvcUnlock  = 0x10d4217cu;
 
@@ -368,6 +373,11 @@ uint32_t g_rsp0_read = 0;
 // Log de CMDREG durante a traced read: com ele eu VEJO o que a firmware emite
 // em vez de inferir pelo codigo.
 bool g_trace_cmds = false;
+bool g_trace_svcs = false;
+// Marco mensuravel: a read entry chegou a chamar o EMISSOR de comando
+// (0x10ec7ca0)? Antes dos gates de sub[0x74]/sub[0xb4]/sub[0x68] ela parava
+// bem antes, devolvendo 1 sem emitir nada.
+uint32_t g_reach_issue = 0;
 std::vector<uint32_t> g_cmd_log;
 uint64_t g_insn_budget = 0;
 
@@ -535,9 +545,17 @@ void on_code(uc_engine* uc, uint64_t addr, size_t, void*) {
         return_to_caller(uc);
         return;
     }
+    if (addr == kFunIssue2) { ++g_reach_issue; }
     if (a32 == kSvcMalloc || a32 == kSvcCalloc || a32 == kSvcHelperA ||
         a32 == kSvcHelperB || a32 == kSvcCycleA || a32 == kSvcCycleB ||
-        a32 == kSvcDelay || a32 == kSvcLock || a32 == kSvcUnlock) {
+        a32 == kSvcDelay || a32 == kSvcLock || a32 == kSvcUnlock ||
+        a32 == kSvcNewA || a32 == kSvcNewB) {
+        if (g_trace_svcs) {
+            const char* nm = a32 == kSvcNewA ? "0x10d412b4"
+                             : a32 == kSvcNewB ? "0x10c9716e"
+                             : a32 == kSvcMalloc ? "malloc" : "outro";
+            std::printf("        [svc] %s stubado -> 0\n", nm);
+        }
         // NULL e' um retorno legitimo: o chamador do malloc tem branch explicito
         // para ele (guarda o default 0x4b00). Devolver NULL mantem o caminho real.
         uint32_t zero = 0;
@@ -707,6 +725,7 @@ RunResult call_fn_stack(uc_engine* uc, uint32_t fn, const uint32_t regs[3],
     uc_reg_write(uc, UC_ARM_REG_R2, &regs[2]);
     g_hit_return = false;
     g_ring_pos = g_page_n = g_fn_n = g_head_n = 0;
+    g_reach_issue = 0;
     g_insn_budget = 4000000;
     const uc_err err = uc_emu_start(uc, fn | 1u, kSentinel, 0, 0);
     RunResult r;
@@ -1095,14 +1114,40 @@ int main(int argc, char** argv) {
             rec[kT1FieldRcvd / 4] = base + kRegRcvd;
             rec[kT1FieldFifo / 4] = base + kRegFifo;
             uc_mem_write(uc, kXferPool + slot * kT1Stride, rec, sizeof rec);
-            const uint32_t one = 1;
-            uc_mem_write(uc, kXferPool + slot * kT1Stride + 0x34u, &one, 4);
         }
         uc_mem_write(uc, kInstBase + kInstSubOfs + 0x80u, &kXferPool, 4);
+        // 0x10ec7db4 faz `ldr r0,[r7,#0x34]` com r7 = sub_entrada+0x80 — ou
+        // seja, le sub_entrada+0xB4, e NAO um campo do registro do pool. Eu
+        // tinha escrito o +0x34 no registro do pool, e por isso o portao
+        // continuava fechado sem eu saber por que.
+        const uint32_t kXferOk = 1;
+        uc_mem_write(uc, kInstBase + kInstSubOfs + 0xB4u, &kXferOk, 4);
+        // 0x10ec7dd4: se sub[2] != 4, a contagem vem de sub[0x68] (uxth) e o
+        // retorno e' `muls r6, contagem, [sp+0x10]`. Com sub[0x68] zerado o
+        // retorno e' 0 e a read entry devolve 1 — exatamente o que medimos.
+#ifndef ZEEBO_SDCC_PROBE_MUTANT_NO_COUNT
+        const uint32_t kCount = 1;  // um setor
+        uc_mem_write(uc, kInstBase + kInstSubOfs + 0x68u, &kCount, 4);
+#endif
         // Flag de "dispositivo presente": 0x10ec7db2 le sub_entrada+0x74 e, se
         // zero, cai em 0x10ec7dba. Medido.
         const uint32_t kPresent = 1;
         uc_mem_write(uc, kInstBase + kInstSubOfs + 0x74u, &kPresent, 4);
+
+        // 0x10ec7d40 le [sp+0x10] do PROPRIO frame (0x10ec7dbe e 0x10ec7de4) e
+        // nunca escreve lá — e' um local nao inicializado, e o valor entra em
+        // `muls r6, r0, r6` (contagem de setores x TAMANHO DE BLOCO). O
+        // endereco e' deterministico: sp da chamada - 0x44 (prologo da read
+        // entry) - 0x28 (prologo dela) + 0x10. Semeio 512, que e' o block size
+        // que o CMD16 mediu.
+        {
+            const uint32_t sp = kStackTop - 0x800;
+            const uint32_t slot = sp - 0x44 - 0x28 + 0x10;
+            const uint32_t bs = kSectorLen;
+            uc_mem_write(uc, slot, &bs, 4);
+            std::printf("        [E3] semeado block size %u em %08x "
+                        "(local lido por 0x10ec7dbe)\n", bs, slot);
+        }
 
         // Nao tenho a posicao do descritor na pilha deduzida com confianca (o
         // frame tem `push {r0..r7,lr}` + `sub sp,#0x24`, e um `[sp+0x48]` que
@@ -1111,7 +1156,7 @@ int main(int argc, char** argv) {
         const uint32_t kModePio = 2;  // bit0=0 issue direto, bit1=1 data path PIO
         const uint32_t regs[3] = {kInstBase, 0, kModePio};
         RunResult r{};
-        uint32_t best_cmds = 0;
+        uint32_t best_cmds = 0, best_reach = 0;
         for (int rot = 0; rot < 4; ++rot) {
             uint32_t st[8] = {0, 0, 0, 0, 0, 0, 0, 0};
             st[rot & 3] = kDescBlock;
@@ -1120,14 +1165,32 @@ int main(int argc, char** argv) {
             g_card.sector = expected;
             g_cmd_log.clear();
             g_trace_cmds = true;
+            g_trace_svcs = (rot == 0);
             r = call_fn_stack(uc, kFunReadEntry, regs, st, 8);
             g_trace_cmds = false;
+            g_trace_svcs = false;
             std::printf("        [E3] rot=%d: %" PRIu64 " instr, r0=%u, pc=%08x, cmds=%zu\n",
                         rot, r.insns, g_ret0, r.final_pc, g_cmd_log.size());
+            if (rot == 0) {
+                fn_dump("cadeia da read entry", 10);
+                uint32_t rr[8], rsp = 0;
+                for (int i = 0; i < 8; ++i) uc_reg_read(uc, UC_ARM_REG_R0 + i, &rr[i]);
+                uc_reg_read(uc, UC_ARM_REG_SP, &rsp);
+                std::printf("        [E3] no fim de rot=0: r0=%08x r1=%08x r2=%08x r3=%08x\n"
+                            "                    r4=%08x r5=%08x r6=%08x r7=%08x sp=%08x\n",
+                            rr[0], rr[1], rr[2], rr[3], rr[4], rr[5], rr[6], rr[7], rsp);
+                std::printf("        [E3] r4 (descritor lido em 0x10ec7ca8) mapeado? %s; "
+                            "desc usado = %08x\n",
+                            (rr[4] >= kDriveStruct && rr[4] < kDriveStruct + 0x1000) ? "sim"
+                            : (rr[4] >= kDescBlock && rr[4] < kDescBlock + 0x1000) ? "desc"
+                            : "NAO",
+                            kDescBlock);
+            }
             for (size_t i = 0; i < g_cmd_log.size() && i < 6; ++i)
                 std::printf("              CMDREG[%zu] = 0x%03x (cmd 0x%02x)\n", i,
                             g_cmd_log[i], g_cmd_log[i] & 0x3F);
             best_cmds = std::max(best_cmds, static_cast<uint32_t>(g_cmd_log.size()));
+            best_reach = std::max(best_reach, g_reach_issue);
         }
 
         // O QUE ESTA MEDIDO E O QUE NAO ESTA:
@@ -1146,11 +1209,21 @@ int main(int argc, char** argv) {
         // POR ISSO NAO HÁ GATE AQUI. Um gate de leitura que passasse mediria o
         // meu palpite sobre a aritmetica de pilha, nao o firmware — e eu ja
         // entreguei um gate assim hoje (o "card-state 4", que era tautologia).
-        std::printf("        [E3] melhor rotacao emitiu %u comandos; leitura NAO "
-                    "fechada (ver notes/SDCC_FIRMWARE_MAP.md §8)\n", best_cmds);
-        if (best_cmds == 0)
-            std::printf("        [E3] BLOQUEIO: 0x10ec7d40 devolve 0; falta o byte "
-                        "count que ele calcula em r6\n");
+        // GATE: marco de dataflow, nao de payload. A read entry chega a chamar
+        // o emissor de comando do proprio firmware (0x10ec7ca0)? Antes de
+        // popular sub[0x74], sub[0xb4] e sub[0x68] ela devolvia 1 sem emitir
+        // nada, e este check ficava vermelho — e' o que impede o gate de ser
+        // vacuamente verde.
+        ck(best_reach > 0, "sdcc-read2",
+           "a read entry do firmware alcancou o emissor de comando 0x10ec7ca0 "
+           "(%u vezes)", best_reach);
+
+        std::printf("        [E3] melhor rotacao: %u comandos emitidos, emissor "
+                    "alcancado %u vezes\n", best_cmds, best_reach);
+        std::printf("        [E3] LEITURA AINDA NAO FECHA: falta a completion "
+                    "assincrona (0x10c9716e) e os descritores da camada de bus "
+                    "(0x10ec74cc -> 0x108e5cba -> 0x106eb294 -> 0x1014e802), "
+                    "onde r4 chega a 0. Ver notes/SDCC_FIRMWARE_MAP.md §8\n");
     }
 
     uc_close(uc);

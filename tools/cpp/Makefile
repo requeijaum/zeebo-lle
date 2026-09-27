@@ -1074,7 +1074,20 @@ test-sdcc-probe: test_sdcc_probe
 	  echo "FAIL: mutante STATE-3 nao reprovou em sdcc-start"; \
 	  printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante STATE-3 fica vermelho em sdcc-start (r0=9 = erro do driver)"
-	@# Controle mutacional 6: o FIFO entrega os bytes trocados em pares — a
+	@# Controle mutacional 6: a contagem de setores (sub_entrada+0x68) e' zero.
+	@# 0x10ec7d40 devolve `muls r6, contagem, block_size` = 0, e a read entry
+	@# desiste antes do emissor. O gate de "alcancou 0x10ec7ca0" tem que
+	@# reprovar — senao ele seria vacuamente verde.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_NO_COUNT=1 -o test_sdcc_probe_mutant \
+	  test_sdcc_probe.cpp -lunicorn
+	@out=$$(./test_sdcc_probe_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcc_probe_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante NO-COUNT passou (o marco da read e' vacuo)"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-read2'; then \
+	  echo "FAIL: mutante NO-COUNT nao reprovou em sdcc-read2"; \
+	  printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante NO-COUNT fica vermelho em sdcc-read2 (read nem chega ao emissor)"
+	@# Controle mutacional 7: o FIFO entrega os bytes trocados em pares — a
 	@# comparacao byte-a-byte tem que pegar, senao ela e' vacua.
 	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP=1 -o test_sdcc_probe_mutant \
 	  test_sdcc_probe.cpp -lunicorn

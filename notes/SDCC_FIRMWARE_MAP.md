@@ -426,30 +426,65 @@ convencao minha. E a resposta longa (`0x018007ff` em `0x10ec7c34`) e' a
 mascara de **lock/drain**, aplicada com `tst` contra `[r5+0x28]`; eu a chamava
 de `kCmdPollMask`, que era nome errado.
 
-**O QUE AINDA BLOQUEIA, com nome.** A read entry chega a `0x10ec7d40` e este
-devolve 0; a read entry entao devolve 1 pelo caminho medido em `0x10ec8e08`
-(`movs r0,#1`). Em `0x10ec7d40`:
+### FASE 3 (2): a read entry AVANCOU — tres portoes abertos, e o que falta
 
-- `0x10ec7d56` le `sub_entrada+0x80` — o pool de transferencia;
-- `0x10ec7db2` le `sub_entrada+0x74`; se zero, `0x10ec7dba` devolve 0;
-- `0x10ec7e12` devolve **r6**, que e' um BYTE COUNT (`0xc8`, ou `0x190` com o
-  bit ligado), nao um status.
+`0x10ec7d40` devolvia 0 e a read entry devolvia 1 pelo caminho medido em
+`0x10ec8e08`. Tres portoes, todos nomeados no codigo (nao adivinhados):
 
-Populei `+0x74`, o pool de registros de `0x6c` em `+0x80` e o `+0x34` do
-registro, e o retorno continua 0. Falta o byte count, que depende de um nivel
-que nao desmontei.
+**1. `sub_entrada+0xb4`, nao o registro do pool.** `0x10ec7db4` faz
+`ldr r0,[r7,#0x34]` com `r7 = sub_entrada+0x80` — ou seja, le
+`sub_entrada+0xB4`, e **nao** um campo do registro do pool que `+0x80` aponta.
+Eu tinha escrito o `+0x34` no registro do pool, e por isso o portao continuava
+fechado sem eu saber por que. Endereco de campo so' pode ser lido do dataflow
+que o consome; `r7+0x34` com `r7` sendo um *endereco* (e nao um ponteiro
+desreferenciado) muda o significado.
 
-**Por que nao ha gate de leitura.** A assinatura da read entry eu tenho; a
-posicao do descritor na pilha, nao. Com `push {r0..r7,lr}` + `sub sp,#0x24`, um
-`[sp+0x48]` depende da aritmetica do frame, e eu ja errei a conta uma vez. O
-probe entao **testa as 4 rotacoes e mostra o resultado** em vez de assumir: as
-quatro emitem 0 comandos. Um gate aqui passaria medindo meu palpite sobre a
-pilha — o mesmo defeito do gate de "card-state 4", que era tautologia. E' por
-isso que o E3 e' diagnostico e o gate fica de fora.
+**2. O block size vem de um local NAO INICIALIZADO.** `0x10ec7dbe` e
+`0x10ec7de4` leem `[sp+0x10]` do frame de `0x10ec7d40`, e **nada** escreve
+la dentro da funcao. O valor entra em `muls r6, contagem, [sp+0x10]` — ou seja,
+e' o **tamanho de bloco**, e o endianness do slot e' do chamador. O endereco
+e' deterministico (`sp - 0x44 - 0x28 + 0x10`), entao semeio 512 — que e' o block
+size que o CMD16 mediu. Sem isso o retorno e' 0.
 
-O caminho para fechar: o byte count de `r6` em `0x10ec7d40`, que depende de
-`sub_entrada+0x68` e do campo `[r4+2]` (0x10ec7dd4 compara com 4 e escolhe
-entre `ldrh r0,[0xa4,r4]` e `ldr r0,[r4+0x68]`).
+**3. A contagem de setores: `sub_entrada+0x68`.** `0x10ec7dd4` compara
+`sub[2]` com 4; se for 4, a contagem vem de `ldrh [0xa4+r4]`, senao de
+`ldr [r4+0x68]` com `uxth`. Com `sub[0x68]` zerado, o retorno e' 0.
+
+**O EFEITO COMBINADO:** a read entry passou a descer pela cadeia real
+
+```
+10ec8dd2 -> 10ec7d40 -> 10c9716e -> 10ec74cc
+         -> 108e5cba -> 106eb294 -> 1014e902 -> 1014e89c -> 1014e802
+         -> 10ec7ca0        (o EMISSOR de comando)
+```
+
+Isso virou gate: `sdcc-read2` exige que a read entry **alcance o emissor
+`0x10ec7ca0`**. E' um marco de dataflow, nao de payload — e o mutante
+`NO_COUNT` (sem `sub[0x68]`) reprova nele, o que prova que o gate nao e'
+vacuamente verde.
+
+**O QUE AINDA FALTA, e porque nao e' um palpite.** No fim do caminho, `r4` — o
+ponteiro de descritor que `0x10ec7ca8` (`ldrsh r0,[r4,r3]`) desreferencia —
+chega a **0**, e a emulacao morre ali. Tres registro medidos no ponto da falha:
+`r1 = 0x143e5008` (a instancia), `r5 = 0x143e5010` (a sub-entrada), `r6 = 2`
+(PIO) — o frame da read entry esta' intacto. O que se perde e' o descritor,
+**dentro da camada de bus** (`0x10ec74cc -> 0x108e5cba -> 0x106eb294 ->
+0x1014e802`), que esta' fora do driver SD e depende de:
+
+- **completion assincrona**: `0x10ec7e0c` chama `0x10c9716e` com
+  `r0 = sub_entrada+0xc` e `r2 = 0x800000` — um registro de callback de
+  conclusao. O probe stuba esse servico de plataforma (nao e' do cartao), entao
+  a transferencia nunca completa. Modelar isso e' um trabalho maior que o que
+  ja' foi feito aqui, e e' o proximo degrau honesto.
+- **descritores da camada de bus**, que preciso localizar. Os enderecos
+  `0x108e5cba`, `0x106eb294` e `0x1014e802` estao em outras regioes do dump e
+  suas tabelas de funcao sao as mesmas que a vtable (ainda nao localizada) —
+  entao as duas buscas convergem no mesmo lugar.
+
+Enquanto isso, `0x10370ebc` (16 ponteiros, todos com LSB 1, para a regiao do
+driver) segue **sem confirmacao**: nenhuma palavra a referencia. As duas
+ocorrencias de `0x10ec8dd3` sao thunks `ldr r0,=X; bx lr` — getters de
+endereco, nao vtable. A tabela de ops e' montada em runtime.
 
 
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
