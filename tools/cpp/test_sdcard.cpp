@@ -362,6 +362,11 @@ std::vector<uint8_t> zeros(size_t n) { return std::vector<uint8_t>(n, 0); }
 // Tier A
 // ---------------------------------------------------------------------------
 
+// Conteudo do `mcp/61u.key` DECOY plantado dentro do cartao. Deliberadamente
+// diferente de qualquer chave real, para que servi-lo pelo caminho errado seja
+// detectavel por conteudo e nao so por presenca.
+static const std::string kDecoyKey = "SDDECOY00\n";
+
 // A mesma imagem de referencia que o gate monta em memoria e que o gate do
 // seam (test_sdcard_seam) recebe por ZEEBO_SDIMG — construida uma vez so.
 struct TierAImage {
@@ -390,6 +395,12 @@ static TierAImage build_tier_a_image() {
     b.add_dir(b.root(), LONG200);
     b.add_file(b.root(), LONG200 + ".txt", zeros(64));
     b.add_file(b.root(), "cycle.bin", std::vector<uint8_t>(1024, 0x5A));
+    // DECOY: `mcp/61u.key` dentro do proprio CARTAO. Existe para tornar o
+    // controle negativo do seam REAL: sem um `mcp/` no SD, recusar `fs:/mcp/`
+    // seria vacuamente verdadeiro. Se algum dia o seam cruzar as montagens,
+    // este arquivo aparece pelo caminho errado e o gate reprova.
+    const size_t decoy = b.add_dir(b.root(), "mcp");
+    b.add_file(decoy, "61u.key", std::vector<uint8_t>(kDecoyKey.begin(), kDecoyKey.end()));
     TierAImage out;
     out.overflow = b.overflowed();
     out.root_off = b.root_off();
@@ -499,6 +510,37 @@ static int run_suite() {
     ck(sd::strip_card0_prefix("fs:\\card0\\mif\\a.mif") == "/mif/a.mif", "md-card0",
        "strip com barras invertidas -> /mif/a.mif");
     ck(sd::strip_card0_prefix("card0") == "/", "md-card0", "strip de 'card0' -> raiz");
+
+    // As DUAS raizes do seam: `card0` (SD) e `mcp` (NAND). Classificar e' o
+    // ponto unico de decisao de armazenamento, entao e' aqui que um cruzamento de
+    // sandbox seria introduzido — e o gate abaixo cobre a passagem e a separacao.
+    ck(sd::classify_mount("fs:/card0/61u.key") == sd::Mount::kSdCard, "md-mount2",
+       "fs:/card0/ classificado como SD");
+    ck(sd::classify_mount("fs:/mcp/61u.key") == sd::Mount::kNand, "md-mount2",
+       "fs:/mcp/ classificado como NAND");
+    ck(sd::classify_mount("fs:/mmc4/x") == sd::Mount::kNone, "md-mount2",
+       "fs:/mmc4/ NAO e' nenhuma das duas montagens");
+    ck(!sd::is_card0_path("fs:/mcp/61u.key"), "md-mount2",
+       "fs:/mcp/ NAO passa em is_card0_path");
+    ck(!sd::is_mcp_path("fs:/card0/61u.key"), "md-mount2",
+       "fs:/card0/ NAO passa em is_mcp_path");
+    ck(sd::strip_mount_prefix("fs:/mcp/61u.key") == "/61u.key", "md-mount2",
+       "strip de fs:/mcp/ -> /61u.key");
+    ck(sd::strip_mount_prefix("fs:/card0/mcp/61u.key") == "/mcp/61u.key", "md-mount2",
+       "strip de fs:/card0/mcp/ -> /mcp/61u.key (a 'mcp' interna continua nome)");
+
+    // O DECOY precisa existir DENTRO do cartao. E' o que torna recusar
+    // `fs:/mcp/` um controle REAL no gate do seam: sem um `mcp/` no SD, a
+    // recusa seria um verdadeiro vacuamente verdadeiro.
+    {
+        sd::DirEntry de;
+        const bool present = vol.stat("/mcp/61u.key", &de) && !de.is_dir;
+        ck(present, "md-mount2", "decoy mcp/61u.key existe DENTRO da imagem do SD");
+        std::string got;
+        const bool content = vol.read_file("/mcp/61u.key", &got) && got == kDecoyKey;
+        ck(content, "md-mount2",
+           "decoy tem conteudo controlado (" + std::to_string(kDecoyKey.size()) + " bytes)");
+    }
 
     // --- falha fechada -----------------------------------------------------
     std::vector<uint8_t> out;

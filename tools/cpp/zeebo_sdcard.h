@@ -99,57 +99,72 @@ static inline bool matches_fs_prefix(const std::string& path, const char* key) {
     return true;
 }
 
-// true se `path` aponta para o cartao (`fs:/card0/...`, `fs:\card0\...`,
-// `/card0/...`, `card0/...`). NAO reconhece `fs:/mcp/...` (isso e' NAND) nem
-// `fs:/mmc4/...` (eNAND interna) — cada um tem dono proprio, e servir a NAND
-// a partir da imagem do cartao e' um vazamento de sandbox.
-static inline bool is_card0_path(const std::string& path) {
-    if (matches_fs_prefix(path, "card0")) return true;
+// As DUAS raizes que o seam serve, cada uma com dono proprio de armazenamento.
+// `card0` e' o cartao SD (imagem raw via ZEEBO_SDIMG); `mcp` e' a NAND interna
+// (via ZEEBO_NANDIMG). Confundir as duas seria servir a NAND a partir da imagem
+// do cartao - um vazamento de sandbox - ou servir o cartao a partir da NAND, o
+// que apagaria a imagem hostil que o gate existe para exercitar.
+enum class Mount : uint8_t { kNone, kSdCard, kNand };
+
+// Classifica a raiz de `path`. `fs:/mmc4/...` (eNAND) NAO e' reconhecido: cada
+// ponto de monta tem dono proprio e nenhum deles e' servido aqui.
+static inline Mount classify_mount(const std::string& path) {
+    if (matches_fs_prefix(path, "card0")) return Mount::kSdCard;
 #ifdef ZEEBO_SD_MUTANT_CARD0_MCP
-    // MUTANTE (controle negativo): aceita `fs:/mcp/` como se fosse o cartao.
-    return matches_fs_prefix(path, "mcp");
+    // MUTANTE (controle negativo): classifica `fs:/mcp/` (NAND) como se fosse o
+    // cartao. O seam passa a servir a NAND a partir da imagem do SD — o cruzamento
+    // de sandbox que o gate tem que reprovar. So e' detectavel porque a imagem
+    // de teste tem um `mcp/61u.key` DECOY que nao pode aparecer pelo /mcp/.
+    if (matches_fs_prefix(path, "mcp")) return Mount::kSdCard;
 #else
-    return false;
+    if (matches_fs_prefix(path, "mcp")) return Mount::kNand;
 #endif
+    return Mount::kNone;
 }
 
-// Remove `fs:` + `card0`, normaliza separadores e devolve o caminho RELATIVO
-// a raiz do cartao, com `/` na frente (ex.: `fs:/card0/61u.key` -> `/61u.key`).
-static inline std::string strip_card0_prefix(const std::string& path) {
+static inline bool is_card0_path(const std::string& path) {
+    return classify_mount(path) == Mount::kSdCard;
+}
+
+static inline bool is_mcp_path(const std::string& path) {
+    return classify_mount(path) == Mount::kNand;
+}
+
+// Remove `fs:` + a raiz (`card0` ou `mcp`), normaliza separadores e devolve o
+// caminho RELATIVO a essa raiz, com `/` na frente.
+// Ex.: `fs:/card0/61u.key` -> `/61u.key`; `fs:/mcp/61u.key` -> `/61u.key`.
+static inline std::string strip_mount_prefix(const std::string& path) {
     std::string rest = after_fs_scheme(path);
-    const std::string key = "card0";
-    bool matched = false;
-    if (rest.size() >= key.size()) {
-        matched = true;
-        for (size_t i = 0; i < key.size(); ++i)
-            if (!ascii_eq_ci(rest[i], key[i])) { matched = false; break; }
-        if (matched && !(rest.size() == key.size() || rest[key.size()] == '/' ||
-                         rest[key.size()] == '\\'))
-            matched = false;
+    for (const char* key : {"card0", "mcp"}) {
+        const size_t n = std::strlen(key);
+        if (rest.size() < n) continue;
+        bool match = true;
+        for (size_t i = 0; i < n; ++i)
+            if (!ascii_eq_ci(rest[i], key[i])) { match = false; break; }
+        // Nao casou com esta raiz: prova a proxima. (Um `if (match && ...) continue`
+        // aqui removia a raiz errada — o gate pegou isso em fs:/mcp/61u.key.)
+        if (!match) continue;
+        if (!(rest.size() == n || rest[n] == '/' || rest[n] == '\\')) continue;
+        rest = rest.substr(n);
+        break;
     }
-    if (matched) {
-        rest = rest.substr(key.size());
-    } else {
-#ifdef ZEEBO_SD_MUTANT_CARD0_MCP
-        // MUTANTE (controle negativo): derruba o primeiro segmento mesmo sem
-        // achar `card0`, entao `fs:/mcp/61u.key` cai dentro da imagem SD.
-        size_t k = 0;
-        while (k < rest.size() && rest[k] != '/') ++k;
-        rest = rest.substr(k);
-#endif
-    }
-    std::string s = rest;
-    for (char& c : s)
+    std::string s2 = rest;
+    for (char& c : s2)
         if (c == '\\') c = '/';
-    if (s.empty() || s[0] != '/') s = "/" + s;
+    if (s2.empty() || s2[0] != '/') s2 = "/" + s2;
     // Colapsa barras duplicadas (sem aceitar caminho absoluto fora da raiz).
     std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
+    out.reserve(s2.size());
+    for (char c : s2) {
         if (c == '/' && !out.empty() && out.back() == '/') continue;
         out.push_back(c);
     }
     return out;
+}
+
+// Nome historico: mesmo que strip_mount_prefix() para o caminho card0.
+static inline std::string strip_card0_prefix(const std::string& path) {
+    return strip_mount_prefix(path);
 }
 
 // Divide em componentes. Recusa `..` (fail-closed: nao existe ".." dentro de

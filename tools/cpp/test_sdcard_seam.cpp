@@ -119,8 +119,20 @@ int main(int argc, char** argv) {
         ck(!g.found, "seam-fc", "arquivo so-do-host nao existe dentro do cartao");
 
         // ---- negativos: outros pontos de monta NUNCA vem da imagem SD -------
+        // CONTROLE REAL, nao vacuamente verdadeiro: a imagem do SD tem um
+        // `mcp/61u.key` DECOY dentro dela. Se o seam cruzar as montagens, esse
+        // arquivo aparece pelo caminho de NAND e o gate reprova. Para isso
+        // acontecer de verdade, o arquivo tem de estar la.
+        {
+            ZeetrisContext probe = make_ctx();
+            const auto sd = ZeetrisRunner::guest_file(&probe, "fs:/card0/mcp/61u.key", true);
+            ck(sd.found && sd.from_sd && std::string(sd.bytes.begin(), sd.bytes.end()) ==
+                                                       std::string("SDDECOY00\n"),
+               "seam-mcp", "o decoy mcp/61u.key EXISTE no SD (o negativo nao e' vacuo)");
+        }
         g = ZeetrisRunner::guest_file(&ctx, "fs:/mcp/61u.key", false);
-        ck(!g.found, "seam-mcp", "fs:/mcp/ (NAND) NAO e' servido da imagem do cartao");
+        ck(!g.found, "seam-mcp",
+           "fs:/mcp/ (NAND) NAO e' servido da imagem do cartao, mesmo com decoy");
 
         g = ZeetrisRunner::guest_file(&ctx, "fs:/mmc4/61u.key", false);
         ck(!g.found, "seam-mcp", "fs:/mmc4/ (eNAND) NAO e' servido da imagem do cartao");
