@@ -319,3 +319,34 @@ ponteiro no dump que o alcance, e o disasm quebra em `0x10b1b26c`. E o
 dados. **Nao se cria gate de leitura com alvo nao confirmado** — passaria
 medindo palpite. Proximo passo: achar a vtable real e chamar a entrada de
 leitura por ela.
+
+
+## Atualizacao 2 (depois de 541095c): a read entry foi achada por datflow
+
+**Correcao grave de metodo:** meu buscador de `bl` testava `hw2 >> 15 == 0b11`,
+mas o par de bits do BL e' `>> 14`. Ele retornava ZERO chamadores para tudo —
+inclusive para `0x10ec7ca0`, que eu tinha visto sendo chamado. Eu usei esse
+"zero" como evidencia contra `0x10b1b0c4` e contra a tabela `0x1145ab08`. As
+duas "descartes" estavam apoados numa ferramenta quebrada.
+
+Corrigido, o resultado muda:
+
+- `0x10ec889c` (PIO read) tem **1** chamador: `0x10ec8eda`;
+- `0x10ec885c` (wrapper de 13 dwords) tem **1** chamador: `0x10ec8f0a`;
+- os dois estao na mesma funcao => **read entry = `0x10ec8dd2`**;
+- `0x10b1b0c4` tem chamador (`0x10ce8fae`), e `0x10ce8xxx` e' a regiao para onde
+  apontam as entradas de `0x1145ab08` — a tabela que eu havia descartado.
+
+**Ficou faltando:** a vtable em si. `0x10ec8dd2` tem zero chamadores diretos
+(entrada de tabela), e as duas ocorrencias do ponteiro `0x10ec8dd3` sao thunks
+`ldr r0,=X; bx lr` — getters, nao vtable. A tabela e' montada em runtime por um
+init nao localizado.
+
+**Estado da leitura:** a read entry chega a `0x10ec7d40`, que devolve 0 e a faz
+devolver 1. O portao e' `sub_entrada+0x74` (0x10ec7db2) e o retorno e' r6, um
+byte count. Populei +0x74, o pool de 0x6c em +0x80 e +0x34 do registro: ainda 0.
+Falta o byte count, que depende de `sub_entrada+0x68` e de `[r4+2] == 4`.
+
+O E3 e' DIAGNOSTICO, sem gate: testo as 4 rotacoes de argumentos de pilha e
+mostro que nenhuma emite comando. Assumir a posicao do descritor na pilha seria
+medir meu palpite — o mesmo defeito do gate de "card-state 4".

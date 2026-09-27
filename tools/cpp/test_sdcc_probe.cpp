@@ -45,6 +45,9 @@ constexpr uint32_t kExpectT1Base = 0x10e1a89cu;
 constexpr uint32_t kT1Stride     = 0x6cu;
 constexpr uint32_t kFunIssue     = 0x10ec7c1eu;  // emissor de comando
 constexpr uint32_t kFunPioRead   = 0x10ec889cu;  // leitura PIO
+// A read entry, achada por chamadores de 0x10ec889c e 0x10ec885c (ambos
+// chamados de dentro dela). Ver o bloco E3.
+constexpr uint32_t kFunReadEntry = 0x10ec8dd2u;
 
 // --- janela SDCC: os 4 slots, do mais baixo ao mais alto -------------------
 constexpr uint32_t kSdccLo = 0xC1400000u;
@@ -143,6 +146,12 @@ constexpr uint32_t kFunReadBlock = 0x10b1b0c4u;  // caminho de LEITURA do block 
 
 constexpr uint32_t kDriveStruct = 0x20000000u;
 constexpr uint32_t kDestBuf     = 0x20010000u;
+constexpr uint32_t kDescBlock   = 0x20020000u;  // descritor de 13 dwords
+// Pool de transferencia que 0x10ec7d40 exige: le sub_entrada+0x80 e, se
+// zero, tenta alocar (0x10ec7610 + 0x10f3a2c4) e aborta se falhar — dai o
+// r0=1 de 0x10ec8e08. Registro de 0x6c, mesmo formato do T1: [+0]=base e os
+// registradores em +8/+0xc/+0x28/+0x2c/+0x3c.
+constexpr uint32_t kXferPool    = 0x20030000u;
 constexpr uint32_t kStackTop    = 0x30000000u;
 constexpr uint32_t kStackLo     = 0x2FF00000u;
 constexpr uint32_t kSentinel    = 0xF0F0F0F0u;
@@ -356,6 +365,10 @@ uint32_t g_ret0 = 0;  // r0 no retorno da ultima chamada
 // O RSP0 que o FIRMWARE leu. Checar g_card.card_status seria checar o meu
 // proprio literal — o gate precisa do valor que passou pelo registrador.
 uint32_t g_rsp0_read = 0;
+// Log de CMDREG durante a traced read: com ele eu VEJO o que a firmware emite
+// em vez de inferir pelo codigo.
+bool g_trace_cmds = false;
+std::vector<uint32_t> g_cmd_log;
 uint64_t g_insn_budget = 0;
 
 uint32_t status_value() {
@@ -420,6 +433,8 @@ void on_mem_write(uc_engine*, uc_mem_type, uint64_t addr, int size, int64_t valu
             break;
         case kRegCmdReg:
             g_card.last_cmdreg = v;
+            if (g_trace_cmds && (v & kBitGo))
+                g_cmd_log.push_back(v);
             if (!(v & kBitGo)) break;
             g_card.ready = true;  // comando disparado: o cartao volta a ficar pronto
 #ifndef ZEEBO_SDCC_PROBE_MUTANT_NO_DONE
@@ -670,6 +685,33 @@ RunResult call_fn(uc_engine* uc, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t
     // O `until` do Unicorn para no sentinela ANTES do hook de codigo rodar (a
     // pagina do sentinela nao esta' mapeada), entao o retorno e' conferido pelo
     // PC final em vez do flag do hook.
+    r.returned = (r.final_pc & ~1u) == kSentinel;
+    uc_reg_read(uc, UC_ARM_REG_R0, &g_ret0);
+    r.insns = g_insn_count;
+    return r;
+}
+
+// Chamada com argumentos na PILHA. A read entry (FUN_10ec8dd2) le 7 words de
+// argumentos: 4 em registradores e 3 (ou mais) na pilha, entao o call_fn de 3
+// regs nao basta. Os argumentos de pilha comecam em sp_original (apos o
+// prologue `push {r0..r7,lr}; sub sp,#0x24`, [sp+0x48] e' o primeiro deles).
+RunResult call_fn_stack(uc_engine* uc, uint32_t fn, const uint32_t regs[3],
+                        const uint32_t* stack, size_t nstack) {
+    uint32_t sp = kStackTop - 0x800;
+    uc_mem_write(uc, sp, stack, nstack * 4);
+    uint32_t lr = kSentinel | 1u;
+    uc_reg_write(uc, UC_ARM_REG_SP, &sp);
+    uc_reg_write(uc, UC_ARM_REG_LR, &lr);
+    uc_reg_write(uc, UC_ARM_REG_R0, &regs[0]);
+    uc_reg_write(uc, UC_ARM_REG_R1, &regs[1]);
+    uc_reg_write(uc, UC_ARM_REG_R2, &regs[2]);
+    g_hit_return = false;
+    g_ring_pos = g_page_n = g_fn_n = g_head_n = 0;
+    g_insn_budget = 4000000;
+    const uc_err err = uc_emu_start(uc, fn | 1u, kSentinel, 0, 0);
+    RunResult r;
+    r.err = static_cast<int>(err);
+    uc_reg_read(uc, UC_ARM_REG_PC, &r.final_pc);
     r.returned = (r.final_pc & ~1u) == kSentinel;
     uc_reg_read(uc, UC_ARM_REG_R0, &g_ret0);
     r.insns = g_insn_count;
@@ -1008,37 +1050,108 @@ int main(int argc, char** argv) {
     }
 
     // ---------------------------------------------------------------- E3
-    // NOTA: por que ainda nao existe um gate de LEITURA pelo block layer.
+    // A READ ENTRY — ACHADA POR DATAFLOW. E ela esta' BLOQUEADA por mais um
+    // nivel. Registro honesto, sem gate.
     //
-    // A leitura PIO de 512 B (E1) ja e' medida e byte-exata, mas ela e'
-    // provada chamando o PIO DIRETO, nao pelo caminho que o firmware usa
-    // depois de identificar o cartao. Unir os dois exige achar a funcao de
-    // leitura do block layer, e eu ainda nao tenho essa funcao medida:
+    // Criterio aceito aqui: so aceitei alvo com chamadores. Corrigindo o meu
+    // buscador de BL (usava o par de bits >>15 em vez de >>14, e o mapeamento
+    // arquivo<->vaddr sem o BASE_OFF), a busca deu:
     //
-    //  - 0x10b1b0c4 parece ser o candidato (usa 0x143e5008 com
-    //    `base + driveno*0xc8` e exige r4[2] != 4), mas o disassembly a
-    //    partir de la e' invalido a partir de 0x10b1b26c e NENHUMA palavra
-    //    do dump aponta para o endereco. Ou seja: eu o escolhi por leitura de
-    //    pseudo-estrutura, exatamente o metodo que ja me enganou tres vezes
-    //    neste dump (literal pool como struct, shift como indice de bit,
-    //    "bloco 0x10ec7b00" como o laco). Nao ha medida que o confirme.
+    //   PIO read  0x10ec889c  <- 1 chamador: 0x10ec8eda
+    //   wrapper   0x10ec885c  <- 1 chamador: 0x10ec8f0a
     //
-    //  - 0x1145ab08, que eu chamei de dev_ops do SD, NAO e' vtable: os
-    //    valores sao 0x10763931, 0x10763b95 (dados) e 0x10ce8exx, todos
-    //    IMPARES. Thumb tem o bit 0 do endereco = 1, entao um array de
-    //    ponteiros para funcao teria os LSBs todos 1. Entao ou sao rotulos de
-    //    switch (estilo gcc "jump table" com Thumb), ou nao e' vtable.
+    // Os dois estao na MESMA funcao, cujo prologue e' 0x10ec8dd2. Essa e' a
+    // read entry: escolhe o data path por um bit de modo (PIO 0x10ec889c vs
+    // 0x10ec8960 em 0x10ec8eea), trata CMD18/CMD25 multiblock (0x10ec8efa) e
+    // fecha com o wrapper de 13 dwords.
     //
-    // Consequencia honesta: a Fase 3 esta' BLOQUEADA no achado da funcao de
-    // leitura, e eu nao tenho esse achado. Falsificar o E3 com um alvo errado
-    // seria pior que deixar o gate de fora: o gate passaria medindo o meu
-    // palpite, nao o firmware. Este bloco fica como registro do bloqueio.
-    //
-    // O que JA e' afirmavel, com medida, e' o seguinte — e' o que o H2/H3
-    // precisa: o CMD17 e o fill de 512 B byte-exato ja funcionam sob este
-    // mesmo stub de hardware (E1), e a identificacao CMD7/CMD16/CMD13
-    // retorna 0 (E2). O que falta e' o trecho que os liga.
-    (void)0;
+    // O layout do descritor vem de 0x10ec8da4, que monta um com a MESMA forma:
+    // [0]=setor, [4]=comando, [8]=setor<<16, [0xc]=resp_type, [0x20]=flags.
+    std::printf("== E3: a read entry (FUN_10ec8dd2) — DIAGNOSTICO, sem gate\n");
+    {
+        g_card = Card{};
+        const std::vector<uint8_t> expected = make_sector(0x37u);
+        g_card.sector = expected;
+        populate_instance(uc, 0);
+
+        uint32_t desc[13];
+        std::memset(desc, 0, sizeof desc);
+        desc[0] = 0x37u;          // [0]   setor
+        desc[1] = kCmd17;         // [4]   READ_SINGLE_BLOCK
+        desc[2] = 0x37u << 16;    // [8]   setor << 16
+        desc[3] = 1;              // [0xc] resp_type curto
+        uc_mem_write(uc, kDescBlock, desc, sizeof desc);
+
+        // Pool de transferencia exigido por 0x10ec7d40: le sub_entrada+0x80 e
+        // usa registros de 0x6c, mesmo formato do T1. Montado aqui.
+        for (uint32_t slot = 0; slot < 4; ++slot) {
+            uint32_t rec[0x6c / 4];
+            std::memset(rec, 0, sizeof rec);
+            const uint32_t base = kSlotBase[slot];
+            rec[kT1FieldBase / 4] = base;
+            rec[kT1FieldCmdArg / 4] = base + kRegCmdArg;
+            rec[kT1FieldCmdReg / 4] = base + kRegCmdReg;
+            rec[kT1FieldStatus / 4] = base + kRegStatus;
+            rec[kT1FieldRcvd / 4] = base + kRegRcvd;
+            rec[kT1FieldFifo / 4] = base + kRegFifo;
+            uc_mem_write(uc, kXferPool + slot * kT1Stride, rec, sizeof rec);
+            const uint32_t one = 1;
+            uc_mem_write(uc, kXferPool + slot * kT1Stride + 0x34u, &one, 4);
+        }
+        uc_mem_write(uc, kInstBase + kInstSubOfs + 0x80u, &kXferPool, 4);
+        // Flag de "dispositivo presente": 0x10ec7db2 le sub_entrada+0x74 e, se
+        // zero, cai em 0x10ec7dba. Medido.
+        const uint32_t kPresent = 1;
+        uc_mem_write(uc, kInstBase + kInstSubOfs + 0x74u, &kPresent, 4);
+
+        // Nao tenho a posicao do descritor na pilha deduzida com confianca (o
+        // frame tem `push {r0..r7,lr}` + `sub sp,#0x24`, e um `[sp+0x48]` que
+        // depende dessa aritmetica). Em vez de assumir, testo as rotacoes e
+        // VEJO qual delas faz a firmware emitir comando.
+        const uint32_t kModePio = 2;  // bit0=0 issue direto, bit1=1 data path PIO
+        const uint32_t regs[3] = {kInstBase, 0, kModePio};
+        RunResult r{};
+        uint32_t best_cmds = 0;
+        for (int rot = 0; rot < 4; ++rot) {
+            uint32_t st[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            st[rot & 3] = kDescBlock;
+            st[3] = kDestBuf;
+            g_card = Card{};
+            g_card.sector = expected;
+            g_cmd_log.clear();
+            g_trace_cmds = true;
+            r = call_fn_stack(uc, kFunReadEntry, regs, st, 8);
+            g_trace_cmds = false;
+            std::printf("        [E3] rot=%d: %" PRIu64 " instr, r0=%u, pc=%08x, cmds=%zu\n",
+                        rot, r.insns, g_ret0, r.final_pc, g_cmd_log.size());
+            for (size_t i = 0; i < g_cmd_log.size() && i < 6; ++i)
+                std::printf("              CMDREG[%zu] = 0x%03x (cmd 0x%02x)\n", i,
+                            g_cmd_log[i], g_cmd_log[i] & 0x3F);
+            best_cmds = std::max(best_cmds, static_cast<uint32_t>(g_cmd_log.size()));
+        }
+
+        // O QUE ESTA MEDIDO E O QUE NAO ESTA:
+        //
+        // MEDIDO: a read entry existe, e' 0x10ec8dd2, e a assinatura
+        // (inst, ?, modo, ?, desc, dest) esta' certa a ponto de ela reaching
+        // 0x10ec7d40. Ela devolve 1 pelo caminho medido em 0x10ec8e08
+        // (`movs r0,#1`) quando 0x10ec7d40 devolve 0, e 0x10ec7d40 tem o
+        // portao em 0x10ec7db2 (sub_entrada+0x74) e devolve r6 (0x10ec7e12) —
+        // um BYTE COUNT, nao um status. Populei +0x74, o pool de 0x6c em +0x80 e
+        // o +0x34 do registro, e ainda assim o retorno e' 0.
+        //
+        // NAO MEDIDO: quantos dwords a transferencia deve ter, e por que o gate
+        // de r6 continua fechado. Faltaria mais um nivel de 0x10ec7d40.
+        //
+        // POR ISSO NAO HÁ GATE AQUI. Um gate de leitura que passasse mediria o
+        // meu palpite sobre a aritmetica de pilha, nao o firmware — e eu ja
+        // entreguei um gate assim hoje (o "card-state 4", que era tautologia).
+        std::printf("        [E3] melhor rotacao emitiu %u comandos; leitura NAO "
+                    "fechada (ver notes/SDCC_FIRMWARE_MAP.md §8)\n", best_cmds);
+        if (best_cmds == 0)
+            std::printf("        [E3] BLOQUEIO: 0x10ec7d40 devolve 0; falta o byte "
+                        "count que ele calcula em r6\n");
+    }
 
     uc_close(uc);
 

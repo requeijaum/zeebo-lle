@@ -364,38 +364,93 @@ CMD7, CMD16, CMD13 e volta. Eles pertencem a outro degrau (o
 `FUN_10ec889c`, que constroi um bloco de 13 dwords com arg=`[r2]`, len=12 e
 o modo em `[sp+0x10]`, e' o candidato a ser o wrapper de CMD9+CMD2/3).
 
-### FASE 3: BLOQUEADA — e o por que esta' escrito aqui
+### FASE 3: a read entry ACHADA, e o que ainda bloqueia
 
-O objetivo da Fase 3 era ligar a leitura PIO (que **ja' e' medida e
-byte-exata** no E1) ao mesmo caminho que a identificacao. **Nao consegui**, e
-o motivo e' o que vale registrar:
+O alvo da leitura foi encontrado por **datflow**, nao por forma. E antes disso,
+tres correcoes minhas, porque a evidencia que eu tinha contra a vtable estava
+produzida por uma ferramenta quebrada.
 
-**a. `0x10b1b0c4` foi escolhido por leitura de pseudo-estrutura, e nao ha
-medida que o confirme.** Ele *parece* o candidato certo: usa `0x143e5008` com
-`base + driveno*0xc8`, le `inst[3]` como slot, exige `r4[2] != 4`. Mas:
+**a. Meu buscador de BL estava ERRADO, e eu citei o resultado dele.**
 
-- o disassembly a partir de `0x10b1b26c` e' **invalido** (`stc p0,c1`, `add r0,sl`) —
-  o problema classico de desviar o cursor Thumb no meio de um literal pool;
-- **nenhuma palavra do dump aponta para `0x10b1b0c4`**, e nenhum `bl` do dump
-  chama o endereco. Ou seja: nao ha consumidor visivel.
+Eu afirmava "nenhum `bl` do dump chama `0x10b1b0c4`" e "a tabela nao tem
+referencia em codigo". O buscador testava `hw2 >> 15 == 0b11`, mas o par de bits
+do BL e' `>> 14` — o bit 15 sozinho e' 1. Resultado: **zero chamadores para
+tudo**, inclusive para `0x10ec7ca0`, que eu tinha VISTO sendo chamado em
+`0x10ec8884`. Um buscador que diz "nao existe" sobre o que eu acabei de ver na
+tela nao estava medindo nada. Corrigido e validado contra esse mesmo caso:
 
-`0x10b1b0c4` e' provavelmente o AlignmentFault handler, e eu o tomei por
-funcao de leitura. **Falsar um gate com alvo errado seria pior que nao ter
-gate**: ele passaria medindo o meu palpite, nao o firmware.
+```
+PIO read  0x10ec889c  <- 1 chamador: 0x10ec8eda
+wrapper   0x10ec885c  <- 1 chamador: 0x10ec8f0a
+issue     0x10ec7ca0  <- 19 chamadores
+```
 
-**b. `0x1145ab08` ("dev_ops do SD") NAO e' vtable.** Os valores sao
-`0x10763931`, `0x10763b95`, `0x10ce8ead`… Todos os LSBs sao **1** — e isso
-serve tanto para Thumb quanto para dados, entao o argumento e' fraco. O que
-existe: um "status" estatico em `0x10ec89d8` que vale `1` e e' lido por
-`ldrb` em 3 lugares, com o camiao de bytes ao lado dele. Nao ha valor medido
-que ligue isso ao bloco de slot. **Nao ha writer conhecido para o status nem
-para a T2** (que, como se viu, nem e' preciso).
+`0x10b1b0c4`, que eu tratei como "provavelmente o AlignmentFault handler", tem
+sim um chamador: `0x10ce8fae`. E `0x10ce8xxx` e' justamente a regiao para onde
+apontam as entradas de `0x1145ab08` — a tabela que eu havia descartado. **A
+"descarte" estava apoiada no buscador quebrado.**
 
-O caminho honesto para fechar a Fase 3: encontrar a **vtable de verdade** (o
-conjunto de ponteiros que o console consulta por indice) e chamar a **entrada de
-leitura** por ela — em vez de escolher candidato por forma. Sem isso, o que e'
-afirmavel continua sendo: identificacao completa com `r0 = 0` (E2) e leitura
-PIO de 512 B byte-exata (E1), **porem ainda nao ligado**.
+O que continua sem confirmacao: `0x10ec8dd2` tem **zero** chamadores diretos
+(entrada de tabela), e a tabela que o contem nao achei. As duas ocorrencias do
+ponteiro `0x10ec8dd3` sao thunks `ldr r0,=X; bx lr` — getters de endereco, nao
+vtable. A tabela de ops e' montada em runtime por um init nao localizado.
+
+**b. A read entry e' `FUN_10ec8dd2`.** Os dois chamadores unicos (do PIO read e
+do wrapper de 13 dwords) caem na mesma funcao, e o prologue dela e'
+`0x10ec8dd2`:
+
+```
+0x10ec8dee  lsls r0, r6, #0x1e   ; bit 1 do modo
+...
+0x10ec8eda  bl  0x10ec889c       ; data path PIO
+   ou
+0x10ec8eea  bl  0x10ec8960       ; o outro data path
+0x10ec8efa  cmp r0, #0x19        ; CMD18/CMD25 = multiblock
+0x10ec8f0a  bl  0x10ec885c       ; wrapper de 13 dwords
+```
+
+Layout do descritor, lido de `0x10ec8da4`, que monta um com a MESMA forma:
+`[0]`=setor, `[4]`=comando, `[8]`=setor<<16, `[0xc]`=resp_type, `[0x20]`=flags.
+Ali `[4]=0x37` — **CMD55**, o prefixo ACMD, que precede os comandos de dados.
+
+**c. A decisao do bit de dados esta' no encoder, e e' medida.**
+`0x10ec7c1e` (o encoder do CMDREG) tem a tabela em `0x10ec7c6e`:
+
+```
+cmp r0, #0x35 / #0x11 / #0x12 / #0x18 / #0x19  ->  orr r4, #(1<<12)
+```
+
+Ou seja, os comandos com fase de dados sao exatamente esses cinco — e `0x11`
+(READ_SINGLE_BLOCK) esta' na lista **por construcao do firmware**, nao por
+convencao minha. E a resposta longa (`0x018007ff` em `0x10ec7c34`) e' a
+mascara de **lock/drain**, aplicada com `tst` contra `[r5+0x28]`; eu a chamava
+de `kCmdPollMask`, que era nome errado.
+
+**O QUE AINDA BLOQUEIA, com nome.** A read entry chega a `0x10ec7d40` e este
+devolve 0; a read entry entao devolve 1 pelo caminho medido em `0x10ec8e08`
+(`movs r0,#1`). Em `0x10ec7d40`:
+
+- `0x10ec7d56` le `sub_entrada+0x80` — o pool de transferencia;
+- `0x10ec7db2` le `sub_entrada+0x74`; se zero, `0x10ec7dba` devolve 0;
+- `0x10ec7e12` devolve **r6**, que e' um BYTE COUNT (`0xc8`, ou `0x190` com o
+  bit ligado), nao um status.
+
+Populei `+0x74`, o pool de registros de `0x6c` em `+0x80` e o `+0x34` do
+registro, e o retorno continua 0. Falta o byte count, que depende de um nivel
+que nao desmontei.
+
+**Por que nao ha gate de leitura.** A assinatura da read entry eu tenho; a
+posicao do descritor na pilha, nao. Com `push {r0..r7,lr}` + `sub sp,#0x24`, um
+`[sp+0x48]` depende da aritmetica do frame, e eu ja errei a conta uma vez. O
+probe entao **testa as 4 rotacoes e mostra o resultado** em vez de assumir: as
+quatro emitem 0 comandos. Um gate aqui passaria medindo meu palpite sobre a
+pilha — o mesmo defeito do gate de "card-state 4", que era tautologia. E' por
+isso que o E3 e' diagnostico e o gate fica de fora.
+
+O caminho para fechar: o byte count de `r6` em `0x10ec7d40`, que depende de
+`sub_entrada+0x68` e do campo `[r4+2]` (0x10ec7dd4 compara com 4 e escolhe
+entre `ldrh r0,[0xa4,r4]` e `ldr r0,[r4+0x68]`).
+
 
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
 
