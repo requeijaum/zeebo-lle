@@ -296,3 +296,26 @@ Não fazer em nenhuma hipótese: chutar o layout da sub-entrada de 192 bytes, ou
 relaxar um gate para o teste passar. Um layout inventado é um falso positivo que
 ninguém consegue reprovar depois — foi exatamente por isso que a tentativa
 anterior de espelhar a T1 foi revertida.
+
+
+## Atualizacao 2026-09-27 (depois do commit f4f1b9b)
+
+**H1 esta' REFUTADO.** A T2 nao tem "descritor de classe de driver" — era
+adjacencia de literal pool (§8, secao "CORRECAO").
+
+**A identificacao avanca e esta' medida:** `sdcc_start` emite CMD7 -> CMD16 ->
+CMD13 e devolve **r0 = 0** (3323 instrucoes, era 430501). O codigo de resultado
+e' `r6`, e `r0 = 9` e' o erro de card-state != 4 (0x10ec8848).
+
+**Gate:** `sdcc-start` cobra CMD7, CMD16, CMD13, o card-state 4 lido do RSP0, o
+`r0 = 0`, e um teto de 20000 instrucoes. 6 mutantes, todos vermelhos na tag
+certa — sendo `NO_DONE` (nao sinalizar a conclusao) e `STATE_3` (card-state 3 →
+`r0 = 9`) os que fecham o raciocinio do bit 6 e do retorno.
+
+**Fase 3: BLOQUEADA, e o bloqueio esta' documentado.** O alvo natural da leitura
+(`0x10b1b0c4`) foi escolhido por forma, e nao por medida: nao ha `bl` nem
+ponteiro no dump que o alcance, e o disasm quebra em `0x10b1b26c`. E o
+"dev_ops" `0x1145ab08` tem todos os LSBs = 1, entao Thumb nao o distingue de
+dados. **Nao se cria gate de leitura com alvo nao confirmado** — passaria
+medindo palpite. Proximo passo: achar a vtable real e chamar a entrada de
+leitura por ela.

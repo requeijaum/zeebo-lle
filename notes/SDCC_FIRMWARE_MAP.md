@@ -292,7 +292,112 @@ direto, e `0x143e5008` e' BSS estatica. O que de fato faltava era o modelo de
 cartao sinalizar a conclusao do comando (STATUS bit 6), e um laco de poll que
 nao tem nada a ver com a T2. Ver §8.
 
-### L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
+### L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13, r0 = 0)
+
+O travamento **nao** era a T2, e a premissa estava errada. Tres correcoes:
+
+**1. A "T2" nao e' ponteiro de runtime — e' instancia estatica de BSS.**
+Tres funcoes resolvem o mesmo literal `0x143e5008` (`FUN_10ec7936`,
+`FUN_10ec8ad0`, `FUN_10b1b0ea`) e fazem `base + driveno*0xc8` **sem
+dereferenciar**. Nao ha alocador, e por isso nao ha escritor: e' uma
+variavel estatica, zero no load, populavel pelo probe.
+`0x143e5008 - 0x1140c000 = 0x2fd9008`, muito alem do `filesz 0x646a4` do
+segmento 12 — BSS. Layout: bloco de `0xc8` por driveno, byte `+3` = slot,
+sub-entrada em `+8` com o driveno em `*(i16*)(sub+0)`. O `0xc0` de passo de
+slot e' folga (um so slot SD neste build).
+
+**2. O laco travado e' um poll de STATUS, nao um retry de chamada.**
+O hot-spot era a pagina de 256 B `0x10ec7b00`–`0x10ec7bff` (eu a tinha chamado
+de "bloco `0x10ec7b00`", o que nomeava o COMECO da pagina, nao o laco). O
+histograma de entrada de funcao mostrou que **nada** e' chamado 21 mil vezes: o
+maior contador era 2. O laco esta em `0x10ec7bb6`, com bound `1 << 15` = 32768
+iteracoes: 32768 x 13 = 426 mil instrucoes, exatamente o medido.
+
+```
+0x10ec7bb6  ldr r0,[r3]            ; STATUS
+0x10ec7bb8  lsls r0,r0,#5 ; lsrs   ; ignora bits 0..4
+0x10ec7bbc  lsls r2,r0,#0x19 ; bpl ; sai quando o bit 6 esta' setado
+0x10ec7bca  lsls r2,r0,#0x1d ; bpl ; ... bit 2
+0x10ec7bd8  lsls r2,r0,#0x1f ; beq ; ... bit 0
+```
+
+**Um deslocamento nao e' o indice do bit**: o shift traz o bit testado ate a
+posicao de sinal, logo o bit e' `31 - shift` — 6, 2 e 0. Confirmado pelos tres
+valores gravados no RCVD na sequencia: `0x40`, `0x04`, `0x01` — as mesmas
+posicoes. O ramo do bit 6 e' o de sucesso (`r5 = 0`).
+
+**3. O modelo de cartao tinha de sinalizar a conclusao.** Sem o bit 6 de STATUS
+o driver gira ate o bound. Com ele: **430501 -> 3323 instrucoes**, e a
+sequencia vai a `CMD7 -> CMD16 -> CMD13`, com o driver devolvendo **0**.
+
+O bit 6 esta' **dentro** de `kCmdPollMask` (`0x018007FF`, bits 0..10), entao o
+modelo depende do write-1-to-clear do RCVD para nao travar o drain do comando
+seguinte.
+
+O `FUN_10ec7b92` que a spike associou a ACMD41 e' na verdade um **decodificador
+de STATUS**: le STATUS e classifica pelos mesmos tres testes (bits 6, 2, 0),
+devolvendo 0, 2 ou 4.
+
+### O que `sdcc_start` faz, inteiro (a cauda, medida)
+
+O PC de saida do probe (`0x10ec885a`) mostra que a funcao **termina ali**, e
+que o codigo de resultado e' `r6`:
+
+```
+0x10ec883e  bl  0x10ec7e94       ; CMD13 (o ultimo comando da seq)
+0x10ec8844  cmp r0, #4           ; exige card-state 4
+0x10ec8846  beq 0x10ec884a
+0x10ec8848  movs r6, #9          ; senao: erro 9
+0x10ec884a  ldr r0,[sp,#4]
+0x10ec884c  blx 0x10f3a2c4       ; free do bloco auxiliar
+0x10ec8856  add sp, #0x14
+0x10ec885a  pop {r4,r5,r6,r7,pc} ; r0 = r6  ->  0 = ok
+```
+
+Entao **`r0 = 0` e' a prova mais forte que existe**, e nao so "emitiu CMD7":
+o driver_passou pela identificacao. E o card-state vem do RSP0 do CMD13 por
+`(RSP0 >> 9) & 0xF` (medido: o gate le o valor que o firmware leu no
+registrador, `0x00000800`).
+
+`CMD2/CMD3/CMD9` **nao estao neste caminho** — `sdcc_start` faz exatamente
+CMD7, CMD16, CMD13 e volta. Eles pertencem a outro degrau (o
+`FUN_10ec889c`, que constroi um bloco de 13 dwords com arg=`[r2]`, len=12 e
+o modo em `[sp+0x10]`, e' o candidato a ser o wrapper de CMD9+CMD2/3).
+
+### FASE 3: BLOQUEADA — e o por que esta' escrito aqui
+
+O objetivo da Fase 3 era ligar a leitura PIO (que **ja' e' medida e
+byte-exata** no E1) ao mesmo caminho que a identificacao. **Nao consegui**, e
+o motivo e' o que vale registrar:
+
+**a. `0x10b1b0c4` foi escolhido por leitura de pseudo-estrutura, e nao ha
+medida que o confirme.** Ele *parece* o candidato certo: usa `0x143e5008` com
+`base + driveno*0xc8`, le `inst[3]` como slot, exige `r4[2] != 4`. Mas:
+
+- o disassembly a partir de `0x10b1b26c` e' **invalido** (`stc p0,c1`, `add r0,sl`) —
+  o problema classico de desviar o cursor Thumb no meio de um literal pool;
+- **nenhuma palavra do dump aponta para `0x10b1b0c4`**, e nenhum `bl` do dump
+  chama o endereco. Ou seja: nao ha consumidor visivel.
+
+`0x10b1b0c4` e' provavelmente o AlignmentFault handler, e eu o tomei por
+funcao de leitura. **Falsar um gate com alvo errado seria pior que nao ter
+gate**: ele passaria medindo o meu palpite, nao o firmware.
+
+**b. `0x1145ab08` ("dev_ops do SD") NAO e' vtable.** Os valores sao
+`0x10763931`, `0x10763b95`, `0x10ce8ead`… Todos os LSBs sao **1** — e isso
+serve tanto para Thumb quanto para dados, entao o argumento e' fraco. O que
+existe: um "status" estatico em `0x10ec89d8` que vale `1` e e' lido por
+`ldrb` em 3 lugares, com o camiao de bytes ao lado dele. Nao ha valor medido
+que ligue isso ao bloco de slot. **Nao ha writer conhecido para o status nem
+para a T2** (que, como se viu, nem e' preciso).
+
+O caminho honesto para fechar a Fase 3: encontrar a **vtable de verdade** (o
+conjunto de ponteiros que o console consulta por indice) e chamar a **entrada de
+leitura** por ela — em vez de escolher candidato por forma. Sem isso, o que e'
+afirmavel continua sendo: identificacao completa com `r0 = 0` (E2) e leitura
+PIO de 512 B byte-exata (E1), **porem ainda nao ligado**.
+
+## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
 
 O travamento **nao** era a T2, e a premissa estava errada. Tres correcoes:
 

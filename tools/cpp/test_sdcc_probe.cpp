@@ -139,6 +139,7 @@ constexpr uint32_t kInstDrvnoOfs = 0x00u;
 
 constexpr uint32_t kCmd13 = 0x0Du;  // SEND_STATUS: resposta curta, sem dado
 constexpr uint32_t kCmd17 = 0x11u;  // READ_SINGLE_BLOCK: com dados
+constexpr uint32_t kFunReadBlock = 0x10b1b0c4u;  // caminho de LEITURA do block layer
 
 constexpr uint32_t kDriveStruct = 0x20000000u;
 constexpr uint32_t kDestBuf     = 0x20010000u;
@@ -304,6 +305,13 @@ struct Card {
     uint32_t rca = 0x00001234u;
     uint32_t cid[4] = {0x03534432u, 0x58324c80u, 0x00096e28u, 0x2f7a1b04u};
     uint32_t csd[4] = {0xd0270132u, 0x0f5903ffu, 0xffffe927u, 0x92404059u};
+    // CMD13 devolve o card-state em (RSP0 >> 9) & 0xF, e 0x10ec8844 exige 4
+    // (0x800 >> 9 = 4 = "tran"). Ver o mutante STATE_3: com 3, o driver
+    // salta para `movs r6,#9` e devolve erro — e o gate tem que pegar isso,
+    // senao o "devolveu 0" e' vacuo.
+    // CMD13 devolve o card-state em (RSP0 >> 9) & 0xF, e 0x10ec8844 exige 4
+    // (0x800 >> 9 = 4 = "tran"). O mutante STATE_3 troca por 3: o driver cai
+    // em `movs r6,#9` e devolve erro.
     uint32_t card_status = 0x00000800u;  // (>>9)&0xF == 4, estado "tran"
     uint32_t rsp[4] = {0, 0, 0, 0};
     // STATUS bit 7 = "cartao pronto". O wait-for-ready de FUN_10ec7466 faz
@@ -344,6 +352,10 @@ Card g_card;
 bool g_hit_return = false;
 uint64_t g_insn_count = 0;
 uint32_t g_n75aa = 0, g_n42680 = 0, g_n410fc = 0;
+uint32_t g_ret0 = 0;  // r0 no retorno da ultima chamada
+// O RSP0 que o FIRMWARE leu. Checar g_card.card_status seria checar o meu
+// proprio literal — o gate precisa do valor que passou pelo registrador.
+uint32_t g_rsp0_read = 0;
 uint64_t g_insn_budget = 0;
 
 uint32_t status_value() {
@@ -380,7 +392,12 @@ void on_card_command(uint32_t cmd, uint32_t cmdreg) {
     switch (cmd) {
         case 0x03u: g_card.rsp[0] = g_card.rca; break;         // SEND_REL_ADDR
         case 0x08u: g_card.rsp[0] = 0x000001AAu; break;         // CHECK: aceita-voltage
-        case 0x0Du: g_card.rsp[0] = g_card.card_status; break;  // SEND_STATUS
+        case 0x0Du:  // SEND_STATUS
+            g_card.rsp[0] = g_card.card_status;
+#ifdef ZEEBO_SDCC_PROBE_MUTANT_STATE_3
+            g_card.rsp[0] = 0x00000600u;  // card-state 3: 0x10ec8844 exige 4
+#endif
+            break;
         default:    g_card.rsp[0] = 0; break;
     }
 }
@@ -439,6 +456,7 @@ void on_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t, v
         case 0x1C:
         case kRegRsp3:
             v = g_card.rsp[((a & 0xFFu) - kRegRsp0) / 4u];
+            if ((a & 0xFFu) == kRegRsp0) g_rsp0_read = v;
             break;
         case kRegFifo: {
             if (g_card.fifo_pos + 4 <= g_card.sector.size()) {
@@ -653,6 +671,7 @@ RunResult call_fn(uc_engine* uc, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t
     // pagina do sentinela nao esta' mapeada), entao o retorno e' conferido pelo
     // PC final em vez do flag do hook.
     r.returned = (r.final_pc & ~1u) == kSentinel;
+    uc_reg_read(uc, UC_ARM_REG_R0, &g_ret0);
     r.insns = g_insn_count;
     return r;
 }
@@ -928,11 +947,29 @@ int main(int argc, char** argv) {
                     kInstBase, kInstStride);
 
         const RunResult r = call_fn(uc, kFunSdccStart, kDriveStruct, 0, 0);
-        std::printf("        [E2] %" PRIu64 " instr, pc=%08x, %zu escritas na janela SDCC\n",
-                    r.insns, r.final_pc, g_card.writes.size());
+        // r0 no retorno de sdcc_start e' o codigo de resultado: 0 = identificacao
+        // ok, 9 = card-state diferente de 4 (0x10ec8848), 0xd = CMD7 falhou
+        // (0x10ec7a6). O gate usa isso alem de olhar a sequencia.
+        uint32_t ret = 0;
+        uc_reg_read(uc, UC_ARM_REG_R0, &ret);
+        std::printf("        [E2] %" PRIu64 " instr, pc=%08x, r0=%u, %zu escritas na janela SDCC\n",
+                    r.insns, r.final_pc, ret, g_card.writes.size());
         std::printf("        [E2] comandos emitidos:");
         for (uint32_t c : g_card.cmds) std::printf(" CMD%u", c);
         std::printf("\n");
+        {
+            // Onde exatamente sdcc_start parou: o PC de saida diz qual ramo.
+            std::printf("        [E2] ultimo PC antes do sentinela: ");
+            for (size_t i = 0; i < g_head_n; ++i) { }
+            // reconstroi a cauda do ring para achar o retorno
+            const size_t n = g_ring_pos < kRingN ? g_ring_pos : kRingN;
+            for (size_t i = 0; i < n; ++i) {
+                const uint64_t pc = g_ring[(g_ring_pos - n + i) % kRingN];
+                if (pc >= 0x10ec8744u && pc < 0x10ec8900u)
+                    std::printf(" %08x", (uint32_t)pc);
+            }
+            std::printf("\n");
+        }
         head_dump("primeiros PCs");
         ring_dump("ultimos PCs");
         page_dump("blocos mais quentes", 4);
@@ -951,18 +988,57 @@ int main(int argc, char** argv) {
         // de 0x10ec7bb6 ate o bound de 1<<15 e emite so CMD7.
         ck(r.returned, "sdcc-start", "sdcc_start devolveu ao sentinela (%" PRIu64 " instr)",
            r.insns);
+        // O retorno e' a prova mais forte: 0 = identificacao ok. 9 seria
+        // card-state != 4, 0xd seria CMD7 recusado. Um gate so' de "emitiu CMD7"
+        // passaria com o driver devolvendo erro.
+        ck(g_ret0 == 0, "sdcc-start",
+           "sdcc_start devolveu 0 (identificacao ok), nao %u", g_ret0);
         ck(has(0x07u), "sdcc-start", "CMD7 emitido (selecionar o cartao)");
         ck(has(0x10u), "sdcc-start", "CMD16 emitido (bloco de 512)");
         ck(has(0x0Du), "sdcc-start", "CMD13 emitido (estado do cartao)");
         // O CMD13 tem de devolver card-state 4 (tran). O driver le
         // (RSP0 >> 9) & 0xF; se o stub devolver outra coisa, ele recusa.
-        ck((((g_card.card_status >> 9) & 0xFu) == 4u), "sdcc-start",
-           "CMD13 devolve card-state 4 (tran), que e' o que o driver exige");
+        ck((((g_rsp0_read >> 9) & 0xFu) == 4u), "sdcc-start",
+           "o firmware leu card-state 4 (tran) no RSP0 do CMD13 (RSP0=%08x), "
+           "que e' o que 0x10ec8844 exige", g_rsp0_read);
         // A prova de que o gate nao e' vacuo: um budget de instrucoes que o
         // laco de poll estouraria. O passo travado gastava 430501.
         ck(r.insns < 20000, "sdcc-start",
            "a sequencia nao entrou no poll de 1<<15 (%" PRIu64 " instr < 20000)", r.insns);
     }
+
+    // ---------------------------------------------------------------- E3
+    // NOTA: por que ainda nao existe um gate de LEITURA pelo block layer.
+    //
+    // A leitura PIO de 512 B (E1) ja e' medida e byte-exata, mas ela e'
+    // provada chamando o PIO DIRETO, nao pelo caminho que o firmware usa
+    // depois de identificar o cartao. Unir os dois exige achar a funcao de
+    // leitura do block layer, e eu ainda nao tenho essa funcao medida:
+    //
+    //  - 0x10b1b0c4 parece ser o candidato (usa 0x143e5008 com
+    //    `base + driveno*0xc8` e exige r4[2] != 4), mas o disassembly a
+    //    partir de la e' invalido a partir de 0x10b1b26c e NENHUMA palavra
+    //    do dump aponta para o endereco. Ou seja: eu o escolhi por leitura de
+    //    pseudo-estrutura, exatamente o metodo que ja me enganou tres vezes
+    //    neste dump (literal pool como struct, shift como indice de bit,
+    //    "bloco 0x10ec7b00" como o laco). Nao ha medida que o confirme.
+    //
+    //  - 0x1145ab08, que eu chamei de dev_ops do SD, NAO e' vtable: os
+    //    valores sao 0x10763931, 0x10763b95 (dados) e 0x10ce8exx, todos
+    //    IMPARES. Thumb tem o bit 0 do endereco = 1, entao um array de
+    //    ponteiros para funcao teria os LSBs todos 1. Entao ou sao rotulos de
+    //    switch (estilo gcc "jump table" com Thumb), ou nao e' vtable.
+    //
+    // Consequencia honesta: a Fase 3 esta' BLOQUEADA no achado da funcao de
+    // leitura, e eu nao tenho esse achado. Falsificar o E3 com um alvo errado
+    // seria pior que deixar o gate de fora: o gate passaria medindo o meu
+    // palpite, nao o firmware. Este bloco fica como registro do bloqueio.
+    //
+    // O que JA e' afirmavel, com medida, e' o seguinte — e' o que o H2/H3
+    // precisa: o CMD17 e o fill de 512 B byte-exato ja funcionam sob este
+    // mesmo stub de hardware (E1), e a identificacao CMD7/CMD16/CMD13
+    // retorna 0 (E2). O que falta e' o trecho que os liga.
+    (void)0;
 
     uc_close(uc);
 
