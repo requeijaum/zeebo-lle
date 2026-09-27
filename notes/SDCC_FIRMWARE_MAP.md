@@ -234,6 +234,40 @@ suposicao.
 | L2 | `FUN_10ec8744` (`sdcc_start`) | **PARCIAL** — emite **CMD7** e para |
 | L3 | `FUN_10b1b0c4` (block layer) | **nao alcancado** — depende da mesma T2 |
 
+### A T2 nao tem escritor conhecido — e por que isso nao se resolve com leitura
+
+Uma busca por padrao de bytes do valor `0x143e5008` acha "16 referencias" e
+**e' mentira**: o padrao casa com texto ASCII (`42554855` = `"BUH B"`,
+`2064616f` = `" oda"`). Buscar bytes assim em dump de firmware produz falso
+positivo em cima de string, e da para publicar um numero inventado com muita
+confianca. O jeito certo e resolver os `ldr` literais.
+
+Resolvendo todo `ldr Rt,[pc,#imm]` de Thumb-1 do segmento 11 e comparando o
+**VALOR** guardado no pool (nao o endereco do pool — errar isso da zero hits,
+porque o pool fica longe do alvo):
+
+**30 referencias, todas consumidoras**, todas com a mesma forma
+`r = *(0x143e5008); r += driveno*0xc8; slot = r[3]; sub = r + slot*0xc0 + 8`.
+Nenhum escritor entre elas. `0x10b1afa0`, `0x10b1b0c4`, `0x10ec792e`,
+`0x10ec7ca0`, `0x10ec8ab6` estao nessa lista — todos leem.
+
+`0x1038d93e` (modulo de identificacao) tambem le, e mostra o que a T2 e':
+ele preenche um struct de **stack** a partir dos bytes de resposta do cartao,
+lendo `r2+4, +8, +9, +a, +b, +14..+17` — ou seja, e' o **parser de CSD**. A T2 ja
+deveria estar povoada quando ele roda.
+
+### A parede, com precisao
+
+O escritor da T2 nao esta entre as 30 referencias. Ele pertence a um init de
+modulo que nao foi localizado, e a unica forma dinamica de acha-lo seria
+**executar o codigo de usuario ARM11 ate o global mudar de zero** — com
+watchpoint em `0x143e5008`. Isso esbarra no S3 original: o boot guiado do
+`zeebo_lle` so' executa o kernel Rex (milestones em `0xf000xxxx`/`0xf001xxxx`,
+entry `0x10000000` = paddr do segmento 0), e o codigo BREW so' entra por
+injecao de applet, que nao passa por este init. Logo a busca pelo escritor e'
+**aberta**, e fechar a T2 custa ou o init de usuario ou a camada
+GPIO+clock+task do hotplug.
+
 ### Onde L2 para, e por que
 
 `sdcc_start` emite CMD7 (medido) e entao o caminho pos-comando entra num laco de
