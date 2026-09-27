@@ -1048,7 +1048,20 @@ test-sdcc-probe: test_sdcc_probe
 	  echo "FAIL: mutante CMD7 falhou mas nao por sdcc-start"; \
 	  printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante CMD7 fica vermelho em sdcc-start (CMD7 observado de verdade)"
-	@# Controle mutacional 4: o FIFO entrega os bytes trocados em pares — a
+	@# Controle mutacional 4: o cartao NAO sinaliza a conclusao do comando
+	@# (STATUS bit 6). O driver entra no poll de 1<<15 e trava — a sequencia de
+	@# identify volta a emitir so CMD7. O gate tem que reprovar nisso, senao
+	@# "sdcc_start completa CMD7/CMD16/CMD13" e' vacuamente verdadeiro.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_NO_DONE=1 -o test_sdcc_probe_mutant \
+	  test_sdcc_probe.cpp -lunicorn
+	@out=$$(./test_sdcc_probe_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcc_probe_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante NO-DONE passou (bit 6 do STATUS e' vacuo)"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-start'; then \
+	  echo "FAIL: mutante NO-DONE falhou mas nao por sdcc-start"; \
+	  printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante NO-DONE fica vermelho em sdcc-start (sequencia travada)"
+	@# Controle mutacional 5: o FIFO entrega os bytes trocados em pares — a
 	@# comparacao byte-a-byte tem que pegar, senao ela e' vacua.
 	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP=1 -o test_sdcc_probe_mutant \
 	  test_sdcc_probe.cpp -lunicorn

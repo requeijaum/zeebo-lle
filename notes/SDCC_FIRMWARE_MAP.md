@@ -216,10 +216,8 @@ Honesto, e deliberate:
 - **IRQ 15** — registrado junto com o 18, nunca caracterizado.
 - **Campos `+0x38`, `+0x40`, `+0x64/0x68` e `0xA0X00080`** — xrefados, nunca
   caracterizados.
-- **O registry walk que popula os slots de global do descritor de classe de
-  driver** — e, portanto, quem escreve `*(0x143e5008)`. Ver a secao acima: o
-  endereco e' campo indice 4 do descritor em `0x10ec8568`, e o consumo esta'
-  mapeado, mas o produtor nao.
+- ~~O registry walk que popula `*(0x143e5008)`~~ — **RESOLVIDO e nao existe**:
+  nao ha ponteiro a popul. `0x143e5008` e' instancia estatica de BSS. Ver §8.
 - **Os dois veneers `0x11166e50` / `0x11166e70`** — `blx` do `FUN_10ec7c1e`,
   medem ciclo. Decodificam como tabela ARM veneer, nao identificados. O probe os
   substitui por `mov r0,#0 ; bx lr` e imprime os bytes originais.
@@ -260,102 +258,87 @@ ele preenche um struct de **stack** a partir dos bytes de resposta do cartao,
 lendo `r2+4, +8, +9, +a, +b, +14..+17` — ou seja, e' o **parser de CSD**. A T2 ja
 deveria estar povoada quando ele roda.
 
-### A T2 e' campo de um descritor de classe de driver (achado de 2026-09-27)
+### CORRECAO: o "descritor de classe de driver" nao existe
 
-O endereco `0x143e5008` nao aparece solto: e' o **indice 4 de um descritor de
-classe de driver** em `0x10ec8568`, colado na string `"Unknown Driver"`:
+Eu escrevi que `0x143e5008` era o indice 4 de um descritor de classe de driver em
+`0x10ec8568`, colado na string `"Unknown Driver"`. **Esta errado.** Os 9 dwords
+sao entradas consecutivas de um **literal pool** deste firmware, e nao uma struct.
+Duas pruebas:
+
+- `0x10ec8568` (a suposta base do descritor) nao aparece **nenhuma vez** no
+  arquivo inteiro — nem em codigo, nem em tabela. Se fosse uma struct referenciada
+  por um registry walk, seu endereco apareceria.
+- Os "getters" (`0x10ec8354`..`0x10ec8362`) sao thunks de 4 bytes
+  `ldr r0,[pc,#imm] ; b 0x10ec82e4`, cada um carregando UM dos globais. Sao
+  quatro acessores independentes, nao slots de um objeto.
+
+E' a **terceira vez** que adjacencia num literal pool me engana neste dump. Neste
+firmware os pools sao intercalados com dados de string, entao dwords vizinhos nao
+sao evidencia de struct. Ja registrei antes a mesma familia de erro em
+"16 referencias = texto ASCII" e em `lsls #0x18` lido como bit 24. O metodo que
+falha e sempre o mesmo: inferir estrutura a partir de bytes vizinhos, em vez de
+seguir o dataflow.
+
+**O que a leitura errada produziu, e a correcao:** ela sugeriu um registry walk
+que popula slots de global. Nao existe registry walk porque **nao ha ponteiro
+algum a popul** — `0x143e5008` e' o endereco de uma instancia estatica, usada
+diretamente. Ver §8.
+
+### O que a parede era, e como ela caiu
+
+Eu via a parede como "preciso achar quem escreve `0x143e5008`". A pergunta
+inteira estava errada: **nao ha quem escreva.** O driver usa o endereco
+direto, e `0x143e5008` e' BSS estatica. O que de fato faltava era o modelo de
+cartao sinalizar a conclusao do comando (STATUS bit 6), e um laco de poll que
+nao tem nada a ver com a T2. Ver §8.
+
+### L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
+
+O travamento **nao** era a T2, e a premissa estava errada. Tres correcoes:
+
+**1. A "T2" nao e' ponteiro de runtime — e' instancia estatica de BSS.**
+Tres funcoes resolvem o mesmo literal `0x143e5008` (`FUN_10ec7936`,
+`FUN_10ec8ad0`, `FUN_10b1b0ea`) e fazem `base + driveno*0xc8` **sem
+dereferenciar**. Nao existe alocador, e por isso nao existe escritor: e' uma
+variavel estatica, zero no load, populavel pelo probe.
+`0x143e5008 - 0x1140c000 = 0x2fd9008`, muito alem do `filesz 0x646a4` do
+segmento 12 — BSS. Layout: bloco de `0xc8` por driveno, byte `+3` = slot,
+sub-entrada em `+8` com o driveno em `*(i16*)(sub+0)`. O `0xc0` de passo de slot
+e' folga (um so slot SD neste build).
+
+**2. O laco travado e' um poll de STATUS, nao um retry de chamada.**
+O hot-spot era a pagina de 256 B `0x10ec7b00`–`0x10ec7bff` (eu a tinha chamado
+de "bloco `0x10ec7b00`", o que nomeava o COMECO da pagina, nao o laco). O
+histograma de entrada de funcao mostrou que **nada** e' chamado 21 mil vezes — o
+maior contador era 2. O laco esta em `0x10ec7bb6`, com bound `1 << 15` = 32768
+iteracoes: 32768 x 13 = 426 mil instrucoes, exatamente o medido.
 
 ```
-indice 0  0x10a6ed0c   global da T1 (tabela de ponteiros de registro)
-indice 1  0x143e5260   outro global
-indice 2  0x143e5198   outro global
-indice 3  0x143e50d0   outro global
-indice 4  0x143e5008   A T2
-indice 5..8  0x10ec8360 0x10ec835c 0x10ec8358 0x10ec8354  (getters, Thumb)
+0x10ec7bb6  ldr r0,[r3]            ; STATUS
+0x10ec7bb8  lsls r0,r0,#5 ; lsrs   ; ignora bits 0..4
+0x10ec7bbc  lsls r2,r0,#0x19 ; bpl ; sai quando o bit 6 esta' setado
+0x10ec7bca  lsls r2,r0,#0x1d ; bpl ; ... bit 2
+0x10ec7bd8  lsls r2,r0,#0x1f ; beq ; ... bit 0
 ```
 
-Os getters sao thunks de 4 bytes, `ldr r0,[pc,#0x214] ; b 0x10ec82e4`.
-`0x10ec8360` e' o getter da T2.
+**Um deslocamento nao e' o indice do bit**: o shift traz o bit testado ate a
+posicao de sinal, logo o bit e' `31 - shift` — 6, 2 e 0. Confirmado pelos tres
+valores gravados no RCVD na sequencia: `0x40`, `0x04`, `0x01`, as mesmas
+posicoes. O ramo do bit 6 e' o de sucesso (`r5 = 0`).
 
-Isso fecha o layout da T2, que antes tinha uma contradicao apparent:
+**3. O modelo de cartao tinha de sinalizar a conclusao.** Sem o bit 6 de STATUS
+o driver gira ate o bound. Com ele: **430501 -> 3323 instrucoes**, e a sequencia
+vai a `CMD7 -> CMD16 -> CMD13`, com o driver devolvendo limpo.
 
-```
-bloco de 0xc8 por driveno, byte +3 = slot
-sub-entrada em +8, com o driveno em *(i16*)(sub + 0)
-```
+O bit 6 esta' **dentro** de `kCmdPollMask` (`0x018007FF`, bits 0..10), entao o
+modelo depende do write-1-to-clear do RCVD para nao travar o drain do comando
+seguinte. E' por isso que o gate tem um mutante proprio (`NO_DONE`): sem ele, o
+"sdcc_start completa CMD7/CMD16/CMD13" seria vacuamente verdadeiro.
 
-O `0xc0` de passo de slot e' **folga**: o console tem um so slot SD, entao
-`slot` e' sempre 0 e `8 + 4*0xc0 > 0xc8` nunca acontece. A contradicao que motivou
-duas leituras erradas antes era o layout de multi-slot que este build nao usa.
+O `FUN_10ec7b92` que a spike associou a ACMD41 e' na verdade um **decodificador
+de STATUS**: le STATUS e classifica pelos mesmos tres testes (bits 6, 2, 0),
+devolvendo 0, 2 ou 4.
 
-**E explica por que nao existe escritor por referencia literal:** o ponteiro da T2
-e' instalado por um *registry walk* de classe de driver que popula os slots de
-global do descritor. Os getters nao tem caller direto (0 chamadas no segmento 11) —
-sao alcancados pelas proprias posicoes de ponteiro do descritor, e o descritor so
-e' carregado por codigo do modulo `0x10ec8xxx`.
-
-O registry walk **nao foi localizado**. Ver §8.
-
-### A parede, com precisao
-
-O escritor da T2 nao esta entre as 30 referencias. Ele pertence a um init de
-modulo que nao foi localizado, e a unica forma dinamica de acha-lo seria
-**executar o codigo de usuario ARM11 ate o global mudar de zero** — com
-watchpoint em `0x143e5008`. Isso esbarra no S3 original: o boot guiado do
-`zeebo_lle` so' executa o kernel Rex (milestones em `0xf000xxxx`/`0xf001xxxx`,
-entry `0x10000000` = paddr do segmento 0), e o codigo BREW so' entra por
-injecao de applet, que nao passa por este init. Logo a busca pelo escritor e'
-**aberta**, e fechar a T2 custa ou o init de usuario ou a camada
-GPIO+clock+task do hotplug.
-
-### Onde L2 para, e por que
-
-`sdcc_start` emite CMD7 (medido) e entao o caminho pos-comando entra num laco de
-retry de ~21 mil iteracoes dentro de `FUN_10ec792e` (426001 das 430501
-instrucoes caem no bloco `0x10ec7b00`). Esse laco **le a T2 de runtime**:
-
-```
-FUN_10ec792e:
-  r1 = *(0x143e5008)          ; T2  -> vale 0 (BSS, ver §2)
-  r0 = *(i16*)drvno
-  r7 = T2 + drvno*0xc8        ; = 0
-  ldr r0, [r7, #4]            ; le o endereco 4: lixo
-```
-
-Tentar sintetizar a T2 **nao resolveu**: espelhar o bloco de ponteiros da T1
-dentro de 4 sub-entradas de 0xc0 (+776 bytes) produz exatamente o mesmo
-sintoma, o mesmo numero de instrucoes e o mesmo bloco quente. Logo o layout das
-sub-entradas de 192 bytes **nao esta' determinado** — e `0xc8*drvno` nao
-reconcilia com 4 sub-entadas de `0xc0` a partir de `+8` sem sobreposicao.
-
-Por isso o gate de L2 e' **estreito e honesto**: cobra so o que esta medido
-(CMD7 sai) e cobra explicitamente que a sequencia **nao** completa. Se um dia a
-T2 for sintetizada, o segundo check fica vermelho e forca a revisao do doc, em
-vez de virar um "deu certo" silencioso.
-
-### O que desbloqueia L2/L3
-
-A via normal de popular a T2 e' o **attach** (`FUN_10ec8ab6`), que chama
-`thunk_FUN_11265c38(9|10|13, cfg)` — GPIO/TLMM — e clock-gating por slot. Sao
-duas superficies novas. Alternativa: reverter o layout das sub-entradas de 0xc8
-a partir do firmware, o que nao foi tentado por ser RE aberto sem prazo.
-
-### Estado do probe
-
-`tools/cpp/test_sdcc_probe.cpp` — L0, L1 e L2-parcial, com 4 controles
-mutacionais (STATUS_BUSY, DROP_GO, FIFO_SWAP, CMD7). Alvo
-`make test-sdcc-probe`, **Tier B** (exige `nand/1.1.2_APPS.bin`), em
-`FIRMWARE_TARGETS` e nao em `check-fast`.
-
-O probe tambem trasa dois diagnosticos reutilizaveis, porque "orcamento estourou"
-nao diz nada: um ring buffer dos ultimos 40 PCs e um histograma dos blocos de
-256 B mais visitados. Foi o histograma que mostrou que o tempo estava em
-`FUN_10ec792e`, e nao no wait-for-ready que a leitura do codigo sugeria.
-
-Nao integrado no boot do `zeebo_lle_main`. Alem do que ja funciona, isso
-exigiria GPIO/TLMM, clock-gating, montagem do OEMFS (`hfat`) e um handler de
-assert — o assert e' risco, nao feature: `Assertion hdev->driveno < max_sd_slots
-failed` tem 9 xrefs e aborta o emulador (§6).
 
 ## 9. Estado geral (superscripto pelo §8)
 

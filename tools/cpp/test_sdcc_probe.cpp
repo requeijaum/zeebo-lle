@@ -79,6 +79,11 @@ constexpr uint32_t kSvcHelperB = 0x10f3b8b0u;
 constexpr uint32_t kSvcCycleA  = 0x11166e50u;
 constexpr uint32_t kSvcCycleB  = 0x11166e70u;
 constexpr uint32_t kSvcDelay   = 0x10f3a530u;  // busy-wait em ms, do wait-for-ready
+// Lock/unlock do device instance. Um objeto de lock zerado no BSS e' a causa
+// classica de laco APARENTE sem chamada nenhuma (a primitiva de lock gira), que e
+// exatamente a assinatura do hot-spot medido: 430 mil instrucoes, zero chamadas.
+constexpr uint32_t kSvcLock    = 0x10d4216cu;
+constexpr uint32_t kSvcUnlock  = 0x10d4217cu;
 
 // Campo da tabela T1 -> offset de registro que ele deve apontar.
 constexpr uint32_t kT1FieldBase   = 0x00;
@@ -115,10 +120,22 @@ constexpr uint32_t kDrv2State = 0x7Du;
 constexpr uint32_t kDrv2Aux   = 0x60u;
 
 constexpr uint32_t kFunSdccStart = 0x10ec8744u;
-// A T2 (tabela de device, stride 0xc8, EM BSS em 0x143e5008) NAO e' sintetizada
-// aqui: sem ela o driver cai num laco, e a deduplicacao do layout nao e' confiavel
-// (ver §8 do notes/SDCC_FIRMWARE_MAP.md). O probe para ANTES, e o diagnostico
-// fica no log.
+// A "T2" NAO e' ponteiro de runtime: o driver usa o ENDERECO direto. Tres
+// funcoes resolvem o mesmo literal 0x143e5008 (FUN_10ec7936, FUN_10ec8ad0,
+// FUN_10b1b0ea) e fazem `base + driveno*0xc8` sem dereferenciar. E' uma
+// INSTANCIA ESTATICA em BSS (0x143e5008 - 0x1140c000 = 0x2fd9008, bem alem do
+// filesz 0x646a4 do segmento 12), logo zero no load e populavel pelo probe.
+//
+// Layout derivado do codigo, nao chutado:
+//   bloco de 0xc8 por driveno; byte +3 = indice do slot
+//   sub-entrada em +8, com o driveno em *(i16*)(sub + 0)
+// O `0xc0` de passo de slot e' folga: o console tem UM slot SD, entao slot e'
+// sempre 0 e 8 + 4*0xc0 > 0xc8 nunca acontece.
+constexpr uint32_t kInstBase    = 0x143e5008u;
+constexpr uint32_t kInstStride  = 0xC8u;
+constexpr uint32_t kInstSlotOfs = 0x03u;
+constexpr uint32_t kInstSubOfs  = 0x08u;
+constexpr uint32_t kInstDrvnoOfs = 0x00u;
 
 constexpr uint32_t kCmd13 = 0x0Du;  // SEND_STATUS: resposta curta, sem dado
 constexpr uint32_t kCmd17 = 0x11u;  // READ_SINGLE_BLOCK: com dados
@@ -144,11 +161,69 @@ bool g_trace_pc = false;
 uint64_t g_last_pc = 0;
 uint32_t g_last_pc_repeat = 0;
 uint32_t g_spun_at = 0;
+
+// Histograma de entrada de funcao. Um `push {...,lr}` marca inicio de funcao, entao
+// pre-escaneamos o segmento 11 uma vez num bitmap; no hook e' so um teste de bit.
+// Responde "qual funcao roda 21 mil vezes" — o hot-spot por bloco diz onde o
+// tempo passa, nao se e' retry de chamada.
+constexpr uint32_t kCodeLo = 0x1013a000u;
+constexpr uint32_t kCodeHi = 0x1140c000u;
+std::vector<uint8_t> g_fn_bitmap;
+constexpr size_t kCallCap = 4096;
+uint32_t g_fn_addr[kCallCap];
+uint32_t g_fn_count[kCallCap];
+size_t g_fn_n = 0;
 // Ring buffer dos ultimos PCs: no fim de uma execucao longa, e' a unica forma
 // de saber onde ela realmente passou o tempo.
+// Head ring: os primeiros PCs, que o ring de cauda nao mostra. Num laco interno
+// a cabeca diz a estrutura do laco; a cauda so' mostra onde parou.
+constexpr size_t kHeadN = 400;
+uint64_t g_head[kHeadN];
+size_t g_head_n = 0;
 constexpr size_t kRingN = 40;
 uint64_t g_ring[kRingN];
 size_t g_ring_pos = 0;
+void fn_bitmap_build(const std::vector<uint8_t>& img) {
+    g_fn_bitmap.assign((kCodeHi - kCodeLo) / 8 + 1, 0);
+    for (uint32_t v = kCodeLo; v + 2 <= kCodeHi; v += 2) {
+        const size_t off = static_cast<size_t>(v) - kSeg11Vaddr + 0x00076000u;
+        if (off + 2 > img.size()) break;
+        const uint16_t hw = static_cast<uint16_t>(img[off] | (img[off + 1] << 8));
+        if ((hw & 0xFF00) == 0xB500)
+            g_fn_bitmap[(v - kCodeLo) >> 3] |= static_cast<uint8_t>(1u << ((v - kCodeLo) & 7));
+    }
+}
+inline bool fn_is_entry(uint32_t pc) {
+    if (pc < kCodeLo || pc >= kCodeHi) return false;
+    return (g_fn_bitmap[(pc - kCodeLo) >> 3] >> ((pc - kCodeLo) & 7)) & 1u;
+}
+void fn_note(uint32_t pc) {
+    for (size_t i = 0; i < g_fn_n; ++i)
+        if (g_fn_addr[i] == pc) { ++g_fn_count[i]; return; }
+    if (g_fn_n < kCallCap) { g_fn_addr[g_fn_n] = pc; g_fn_count[g_fn_n] = 1; ++g_fn_n; }
+}
+void fn_dump(const char* titulo, size_t topn) {
+    std::printf("        [call] %s:", titulo);
+    for (size_t k = 0; k < topn; ++k) {
+        size_t best = kCallCap;
+        for (size_t j = 0; j < g_fn_n; ++j)
+            if (g_fn_count[j] > 0 && (best == kCallCap || g_fn_count[j] > g_fn_count[best]))
+                best = j;
+        if (best == kCallCap) break;
+        std::printf(" %08x:%u", g_fn_addr[best], g_fn_count[best]);
+        g_fn_count[best] = 0;
+    }
+    std::printf("\n");
+}
+
+void head_push(uint64_t pc) {
+    if (g_head_n < kHeadN) g_head[g_head_n++] = pc;
+}
+void head_dump(const char* titulo) {
+    std::printf("        [head] %s (%zu PCs):", titulo, g_head_n);
+    for (size_t i = 0; i < g_head_n; ++i) std::printf(" %08x", (uint32_t)g_head[i]);
+    std::printf("\n");
+}
 void ring_push(uint64_t pc) {
     g_ring[g_ring_pos % kRingN] = pc;
     ++g_ring_pos;
@@ -238,6 +313,20 @@ struct Card {
     // precisa respeitar o write-1-to-clear do RCVD: o drain limpa o bit e o
     // cartao o reasserta depois que o comando sai.
     bool ready = false;
+    // STATUS bit 6 = "comando concluido (sucesso)".
+    //
+    // O laco de poll do driver (0x10ec7bb6) faz `lsls r2,r0,#0x19 ; bpl` — e um
+    // deslocamento NAO e' o indice do bit: o shift traz o bit testado ate a
+    // posicao de sinal, logo o bit e' 31 - 0x19 = 6. Os tres ramos testam
+    // 31-0x19=6, 31-0x1d=2 e 31-0x1f=0, e gravam em RCVD exatamente 0x40,
+    // 0x04 e 0x01 — a mesma posicao de bit, o que confirma a leitura. Ja errei
+    // uma vez nesta familia de codigo (lsls #0x18 lido como bit 24 em vez de 7).
+    //
+    // O bound do laco e' 1<<15 iteracoes: 32768 x 13 = ~426 mil instrucoes sem
+    // nenhuma chamada, que e' exatamente o hot-spot medido. O bit 6 esta' dentro
+    // de kCmdPollMask, entao o modelo depende do write-1-to-clear do RCVD para
+    // nao travar o drain do comando seguinte.
+    bool done = false;
     uint32_t rcvd_writes = 0;
     std::vector<uint32_t> cmds;  // indices observados, em ordem
     bool identified = false;
@@ -254,11 +343,13 @@ struct Card {
 Card g_card;
 bool g_hit_return = false;
 uint64_t g_insn_count = 0;
+uint32_t g_n75aa = 0, g_n42680 = 0, g_n410fc = 0;
 uint64_t g_insn_budget = 0;
 
 uint32_t status_value() {
     uint32_t s = g_card.base_status;
     if (g_card.ready) s |= 0x00000080u;  // bit 7: cartao pronto
+    if (g_card.done) s |= 0x00000040u;   // bit 6: comando concluido
     if (g_card.data_armed && g_card.fifo_pos < g_card.sector.size())
         s |= kStatusRxAvail;
     return s;
@@ -308,11 +399,15 @@ void on_mem_write(uc_engine*, uc_mem_type, uint64_t addr, int size, int64_t valu
             // escrevendo a mascara em RCVD. O bit 24 cai junto.
             g_card.rcvd_writes++;
             g_card.ready = false;
+            g_card.done = false;
             break;
         case kRegCmdReg:
             g_card.last_cmdreg = v;
             if (!(v & kBitGo)) break;
             g_card.ready = true;  // comando disparado: o cartao volta a ficar pronto
+#ifndef ZEEBO_SDCC_PROBE_MUTANT_NO_DONE
+            g_card.done = true;   // e o hardware sinaliza a conclusao no STATUS
+#endif
             // O indice do comando cabe em 6 bits: todos os flags de controle
             // (GO 0x400, resp 0x40, resp136 0x80, multi 0x800, data 0x1000) sao
             // maiores que 0x3f, entao o indice sai limpo.
@@ -378,8 +473,16 @@ void on_code(uc_engine* uc, uint64_t addr, size_t, void*) {
         std::printf("        [pc] %012llx\n", (unsigned long long)addr);
     }
     g_insn_count++;
+    head_push(addr);
     ring_push(addr);
     page_note(static_cast<uint32_t>(addr));
+    {
+        const uint32_t a = static_cast<uint32_t>(addr & ~1ull);
+        if (fn_is_entry(a)) fn_note(a);
+        if (a == 0x10ec75aau) ++g_n75aa;
+        if (a == 0x10d42680u) ++g_n42680;
+        if (a == 0x10d410fcu) ++g_n410fc;
+    }
     if ((addr & ~1u) == kSentinel) {
         g_hit_return = true;
         uc_emu_stop(uc);
@@ -401,7 +504,7 @@ void on_code(uc_engine* uc, uint64_t addr, size_t, void*) {
     }
     if (a32 == kSvcMalloc || a32 == kSvcCalloc || a32 == kSvcHelperA ||
         a32 == kSvcHelperB || a32 == kSvcCycleA || a32 == kSvcCycleB ||
-        a32 == kSvcDelay) {
+        a32 == kSvcDelay || a32 == kSvcLock || a32 == kSvcUnlock) {
         // NULL e' um retorno legitimo: o chamador do malloc tem branch explicito
         // para ele (guarda o default 0x4b00). Devolver NULL mantem o caminho real.
         uint32_t zero = 0;
@@ -536,6 +639,9 @@ RunResult call_fn(uc_engine* uc, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t
     g_hit_return = false;
     g_ring_pos = 0;
     g_page_n = 0;
+    g_fn_n = 0;
+    g_head_n = 0;
+    g_n75aa = g_n42680 = g_n410fc = 0;
     std::memset(g_page_hits, 0, sizeof g_page_hits);
     std::memset(g_page_key, 0, sizeof g_page_key);
     g_insn_budget = 2000000;
@@ -549,6 +655,18 @@ RunResult call_fn(uc_engine* uc, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t
     r.returned = (r.final_pc & ~1u) == kSentinel;
     r.insns = g_insn_count;
     return r;
+}
+
+// Popula a instancia ESTATICA do driver em kInstBase. Ver o comentario das
+// constantes: nao e' ponteiro de runtime, e' BSS mapeada, entao o probe escreve
+// nela direto em vez de simular alocacao.
+void populate_instance(uc_engine* uc, uint32_t driveno) {
+    const uint32_t block = kInstBase + driveno * kInstStride;
+    std::vector<uint8_t> blk(kInstStride, 0);
+    blk[kInstSlotOfs] = 0;  // um unico slot SD neste build
+    blk[kInstSubOfs + kInstDrvnoOfs] = static_cast<uint8_t>(driveno & 0xFF);
+    blk[kInstSubOfs + kInstDrvnoOfs + 1] = static_cast<uint8_t>((driveno >> 8) & 0xFF);
+    uc_mem_write(uc, block, blk.data(), blk.size());
 }
 
 }  // namespace
@@ -588,6 +706,7 @@ int main(int argc, char** argv) {
     bool have_seg11 = false;
     for (const Seg& s : segs)
         if (s.vaddr == kSeg11Vaddr) have_seg11 = true;
+    fn_bitmap_build(img);
     ck(have_seg11, "probe-elf", "%zu segmentos PT_LOAD; codigo+dados em %08x", segs.size(),
        kSeg11Vaddr);
     if (!have_seg11) return 1;
@@ -680,6 +799,7 @@ int main(int argc, char** argv) {
         {kSvcMemset, "memset"},   {kSvcMalloc, "malloc"}, {kSvcCalloc, "calloc"},
         {kSvcHelperA, "helperA"}, {kSvcHelperB, "helperB"}, {kSvcCycleA, "ciclo_a"},
         {kSvcCycleB, "ciclo_b"}, {kSvcDelay, "delay"},
+        {kSvcLock, "lock"}, {kSvcUnlock, "unlock"},
     };
     for (auto& sv : servicos) {
         uint32_t before = 0;
@@ -790,9 +910,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    std::printf("== E2: sdcc_start emite CMD7 e para no caminho que depende da T2\n");
-    std::printf("        (ver notes/SDCC_FIRMWARE_MAP.md §8: a sequencia de identify NAO fecha\n");
-    std::printf("         aqui; ver o porque abaixo. O gate cobra so o que esta medido.)\n");
+    std::printf("== E2: identificacao do cartao (sdcc_start @%08x)\n", kFunSdccStart);
     {
         g_card = Card{};
         std::vector<uint8_t> drv2(0x100, 0);
@@ -805,6 +923,9 @@ int main(int argc, char** argv) {
         drv2[kDrv2State] = 0;
         drv2[kDrv2Aux + 0x1c] = 0;
         uc_mem_write(uc, kDriveStruct, drv2.data(), drv2.size());
+        populate_instance(uc, 0);
+        std::printf("        [E2] instancia ESTATICA populada em %08x (%u B por driveno)\n",
+                    kInstBase, kInstStride);
 
         const RunResult r = call_fn(uc, kFunSdccStart, kDriveStruct, 0, 0);
         std::printf("        [E2] %" PRIu64 " instr, pc=%08x, %zu escritas na janela SDCC\n",
@@ -812,36 +933,44 @@ int main(int argc, char** argv) {
         std::printf("        [E2] comandos emitidos:");
         for (uint32_t c : g_card.cmds) std::printf(" CMD%u", c);
         std::printf("\n");
+        head_dump("primeiros PCs");
         ring_dump("ultimos PCs");
         page_dump("blocos mais quentes", 4);
-        std::printf("        [E2] DIAGNOSTICO: o comando emitiu, mas o caminho pos-comando\n");
-        std::printf("        entrou em laco de retry dentro de FUN_10ec792e, que le a\n");
-        std::printf("        T2 de runtime (0x143e5008, BSS = 0 no load). A identificacao\n");
-        std::printf("        completa NAO e' afirmada aqui.\n");
+        fn_dump("funcoes mais chamadas", 6);
 
-        // Gate: o unico fato medido e estavel e' que sdcc_start emite CMD7.
-        // Isso e' um guarda de regressao real sobre o decodificador de comando.
-        bool saw_cmd7 = false;
-        for (uint32_t c : g_card.cmds)
-            if (c == 0x07u) saw_cmd7 = true;
-        ck(saw_cmd7, "sdcc-start", "sdcc_start emitiu CMD7 (primeiro comando da cadeia)");
+        auto has = [&](uint32_t c) {
+            for (uint32_t x : g_card.cmds)
+                if (x == c) return true;
+            return false;
+        };
 
-        // E o segundo fato medido: ele NAO deve completar a sequencia enquanto a
-        // T2 faltar. Se um dia a T2 for sintetizada, este gate tem que ficar
-        // vermelho e forcar a revisao do doc — e' a armadilha contra um
-        // "deu certo" silencioso.
-        ck(g_card.cmds.size() < 4, "sdcc-start",
-           "a sequencia de identify NAO completa sem a T2 de runtime (%zu comandos)",
-           g_card.cmds.size());
+        // --- Gate da Fase 0.3 ------------------------------------------------
+        // "Achou o escritor" NAO e' sucesso. O sucesso e' a sequencia de
+        // identificacao ter AVANCADO, e ela e' medida aqui. O bit 6 de STATUS
+        // ("comando concluido") e' o que destrava: sem ele o driver gira no poll
+        // de 0x10ec7bb6 ate o bound de 1<<15 e emite so CMD7.
+        ck(r.returned, "sdcc-start", "sdcc_start devolveu ao sentinela (%" PRIu64 " instr)",
+           r.insns);
+        ck(has(0x07u), "sdcc-start", "CMD7 emitido (selecionar o cartao)");
+        ck(has(0x10u), "sdcc-start", "CMD16 emitido (bloco de 512)");
+        ck(has(0x0Du), "sdcc-start", "CMD13 emitido (estado do cartao)");
+        // O CMD13 tem de devolver card-state 4 (tran). O driver le
+        // (RSP0 >> 9) & 0xF; se o stub devolver outra coisa, ele recusa.
+        ck((((g_card.card_status >> 9) & 0xFu) == 4u), "sdcc-start",
+           "CMD13 devolve card-state 4 (tran), que e' o que o driver exige");
+        // A prova de que o gate nao e' vacuo: um budget de instrucoes que o
+        // laco de poll estouraria. O passo travado gastava 430501.
+        ck(r.insns < 20000, "sdcc-start",
+           "a sequencia nao entrou no poll de 1<<15 (%" PRIu64 " instr < 20000)", r.insns);
     }
 
     uc_close(uc);
 
     if (g_red == 0) {
         std::printf("[test-sdcc-probe] PASS — comando emitido, bloco lido byte-exato e "
-                    "sdcc_start observes CMD7.\n");
-        std::printf("        NAO E' AFIRMADO: a identificacao completa do cartao (precisa "
-                    "da T2 de runtime). Ver notes/SDCC_FIRMWARE_MAP.md §8.\n");
+                    "sdcc_start completa CMD7/CMD16/CMD13.\n");
+        std::printf("        NAO E' AFIRMADO: a montagem OEMFS/hfat nem a leitura de "
+                    "setor via este caminho. Ver notes/SDCC_FIRMWARE_MAP.md §8.\n");
         return 0;
     }
     std::printf("[test-sdcc-probe] FAIL (%d RED)\n", g_red);
