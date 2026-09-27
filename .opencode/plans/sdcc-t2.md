@@ -1,0 +1,298 @@
+# Plano — destravar o `sdcc_start` fechando a T2
+
+## Objetivo e definição de "feito"
+
+**Feito** = o probe sobe a escada de chamada direta e o firmware do cartão
+completa a **identificação** (CMD0/8 → ACMD41 → CMD7 → CMD16 → CMD2/3/9 → CMD13),
+com o cartão stub respondendo de forma plausível.
+
+Isso é **pré-condição**, não o exploit. O que fica Explicitamente **fora** deste
+plano, e não deve serCounto como pendência dele:
+
+- montagem hfat/OEMFS, e o scan de diretório do firmware;
+- H2/H3 do projeto 61u.key (nome LFN chegando no `strcpy`): trigger
+  event-driven, caminho de consumo não localizado;
+- `check_61u_key`, que não existe no LLE (`rg 0x108d081c` → zero).
+
+## Onde estamos
+
+| Degrau | Função | Estado |
+|---|---|---|
+| L0 | `FUN_10ec7c1e` — emissão de comando | **OK** — CMD13 → `CMDREG 0x44d` |
+| L1 | `FUN_10ec889c` — leitura PIO | **OK** — 512 B / 128 dwords, byte-exatos |
+| L2 | `FUN_10ec8744` (`sdcc_start`) | **PARCIAL** — emite CMD7, depois entra em retry |
+
+O retry é `FUN_10ec792e`: 426 001 das 430 501 instruções caem no bloco
+`0x10ec7b00`. A causa é a **T2** — `*(0x143e5008)`, global em BSS (zero no load),
+indexada como `T2 + driveno*0xc8 + slot*0xc0 + 8`.
+
+**Fato verificado:** 30 instruções carregam esse global (16 pools distintos) e
+**nenhuma escreve** — filtro de dataflow por 14 instruções, o registrador
+carregado nunca é destino de store. Também zero em ARM-mode (`LDR Rd,[pc]` e
+`ADD Rd,pc`).
+
+## Fase 0.0 — caracterizar o registro do dispositivo (barato, sem execução)
+
+Duas correções a registro antes de escrever qualquer código:
+
+- A `dev_ops` do SD é `0x1145ab08`, **não** `0x1145ab30` como a spike apontava
+  (esse é `+0x28` dentro da tabela vizinha).
+- Os 12 dwords são **todos ímpares** → todos ponteiros de função Thumb, todos em
+  código do segmento 11. É mesmo uma tabela de funções.
+
+```
++0x00 0x10763931   +0x18 0x10763b95   +0x2c 0x00000000 (fim)
++0x04 0x10ce8ead   +0x1c 0x10ce8db1
++0x08 0x10ce8f0b   +0x20 0x10ce8e3d
++0x0c 0x10ce8f67   +0x24 0x10ce9085
++0x10 0x10ce8fc5   +0x28 0x10ce9107  <-- "registra driver"
++0x14 0x10ce8fc5
+```
+
+**Entregável:** o layout do `hdev`, **derivado** — disassemblar os 12 slots e
+listar quais offsets de `[r0+…]` cada um toca. Isso substitui o "hdev montado à
+mão" do plano anterior, que era adivinhação. Custo: ~1 h. Sem execução.
+
+Há 32 referências ao endereço da tabela (clusters em `0x101ac2xx`, `0x101cd9xx`,
+`0x10b60cxx`, `0x10f21xxx`, `0x112ba/0x112bb`, `0x10787xxx`). Anotar quais são
+`dev_ops` da tabela do SD e quais são de outras — é a lista de chamadas para a
+Fase 0.
+
+## Fase 0.0 — RESULTADO (executada)
+
+**Layout do `hdev`, derivado do código** (não adivinhado):
+
+```
+hdev+0x04  i16   driveno
+hdev+0x08  ptr   -> struct de device, com ponteiros de funcao a partir de +0x20
+```
+
+Fonte: `0x10ce9084` (slot `+0x24`) faz `movs r3,#4; ldrsh r0,[r4,#3]` (ou
+seja `[hdev+4]`, driveno), compara com um contador, e depois
+`ldr r0,[r4,#8]; ldr r1,[r0,#0x20]; blx r1` — ou seja, `hdev->dev` e o dev_ops
+da chamada. Confirmado também em `0x10ce9106` (slot `+0x28`): `ldrsh r1,[r4,#4]`.
+
+**Os 4 registros `dev_ops` NÃO são um array.** `0x1145aaa8` e `0x1145ab38` têm
+**zero** referências no código; `0x1145ab08` tem **32**. São estruturas estáticas
+individuais, uma por driver, cada uma referenciada pelo seu próprio código.
+
+### A correção que invalida a Fase 0.2 como estava escrita
+
+`0x10ce9106` — o "registra driver", o suspeito principal — **não escreve a T2**.
+O que ele faz:
+
+```
+bl 0x10ce90ec            ; conta dispositivos (chama 0x10b1b690)
+ldr r1, [pc,#0x28]       ; pool -> 0x11459b04
+str r0, [r1]             ; *(0x11459b04) = contagem
+```
+
+`0x11459b04` está na **tabela `hdev`** (`0x11459840` + 13 × `0x2c`). Ou seja, a
+camada de device escreve a tabela `hdev` e um contador — **não a T2**. As 32
+referências a `0x1145ab08` são o registro do `dev_ops` nos registros `hdev`.
+
+Portanto **chamar os slots da `dev_ops` não acha o escritor da T2**. Esse era o
+alvo da Fase 0.2 no plano original, e está errado.
+
+### O que se sabe da T2 agora
+
+Busca exaustiva por escritor, com o método correto (resolver `ldr` literal e
+comparar o **valor** do pool):
+
+| Varredura | Resultado |
+|---|---|
+| `ldr` Thumb-1 (T1) | 30 carregadores, **nenhum** escreve (dataflow de 14 instruções) |
+| `ldr.w` Thumb-2 (T2) | **0** carregadores |
+| `LDR Rd,[pc]` ARM | **0** |
+| `ADD Rd,pc,#imm` ARM | **0** |
+| valor em pools de ARM Thumb-2 | **0** |
+| ponteiro para o global nos dados do seg12 | **0** |
+
+O global `0x143e5008` é lido por 30 instruções e **nunca escrito por referência
+literal**. Logo o escritor é uma escrita indireta (destino vindo de tabela) ou
+está em código fora do segmento 11. Isso fecha a via "chamar função e ver o
+global mudar" para alvos derivados de `dev_ops`.
+
+## H1 — RESULTADO (executada)
+
+**Achado:** o endereco da T2 nao esta solto no codigo — e **campo indice 4 de um
+descritor de classe de driver** em `0x10ec8568`, colado na string
+`"Unknown Driver"`:
+
+```
+indice 0  0x10a6ed0c   <- global da T1 (tabela de ponteiros de registro)
+indice 1  0x143e5260   <- outro global
+indice 2  0x143e5198   <- outro global
+indice 3  0x143e50d0   <- outro global
+indice 4  0x143e5008   <- A T2
+indice 5..8  0x10ec8360, 0x10ec835c, 0x10ec8358, 0x10ec8354  (getters, Thumb)
+```
+
+Os 4 "getters" sao thunks de 4 bytes: `ldr r0,[pc,#0x214] ; b 0x10ec82e4`.
+`0x10ec8360` carrega o indice 4 — **o getter da T2** — e salta para um handler
+comum em `0x10ec82e4`.
+
+**Estrutura da T2, agora coerente:** `0x10ec82e4` recebe o endereco, le
+`inst[3]` (byte do slot), calcula `sub = inst + slot*0xc0 + 8`, e le o driveno em
+`*(i16*)sub[0]`. Junto com os consumidores (`r = *(0x143e5008); r += driveno*0xc8;
+slot = r[3]; sub = r + slot*0xc0 + 8`), isso fecha o layout:
+
+- bloco de `0xc8` por driveno, byte `+3` = slot;
+- sub-entrada em `+8` (o `0xc0` de slot e' folga para um slot so — o console tem
+  **um** slot SD, entao `slot` e' sempre 0 e o conflito `8 + 4*0xc0 > 0xc8` nunca
+  ocorre).
+
+**Isso explica por que nao ha escritor por literal:** o ponteiro da T2 e'
+instalado por um **registry walk de classe de driver** que popula os slots de
+global do descritor, nao por um codigo que cite o endereco.
+
+**Os getters nao tem caller direto** (0 chamadas no segmento 11) — sao alcancados
+pelas proprias posicoes de ponteiro de funcao do descritor. O descritor, por sua
+vez, so e' carregado por codigo do modulo `0x10ec8xxx`.
+
+### O que H1 NAO resolveu
+
+Nao achou o registry walk. Ele nao e' alcancavel por chamada direta a partir do
+que temos, e a via dinamica (rodar e observar) esbarra no S3 original.
+
+## Fase 0.1 — handler de assert (antes de qualquer chamada)
+
+Os slots `+0x1c` (`0x10ce8db1`) e `+0x20` (`0x10ce8e3d`) são exatamente os
+sítios de `Assertion hdev->driveno < max_sd_slots failed`. No emulador isso
+**aborta** (`thunk_FUN_1014e744`).
+
+Intercepção no hook de código: quando PC entrar nesses dois endereços (e nos
+demais sítios de assert descobertos na Fase 0.0), logar arquivo:linha e a
+mensagem, e **retornar** como se tivesse passado. Sem isso, qualquer coisa que
+passe pela `dev_ops` morre.
+
+O plano anterior colocava isto na Fase 1 — ordem errada: os asserts estão nas
+funções que a Fase 0 chama.
+
+Custo: ~1 h. **Gate:** um mutante que faz o assert "passar" indevidamente tem de
+ficar vermelho; e o path que **não** passa por assert não pode ser afetado
+(mutante negativo no sentinel).
+
+## Fase 0.2 — REVISADA: o escritor da T2 nao e' um alvo de chamada direta
+
+O plano original ia chamar `0x10ce9106` e os slots da `dev_ops`. A Fase 0.0
+mostrou que isso **nao pode funcionar**: nenhuma dessas funcoes toca a T2.
+
+Restam tres hipoteses, em ordem de custo:
+
+- **H1 — escrita indireta por tabela.** O destino vem de um ponteiro guardado
+  numa tabela de inicializacao, nao de um literal. Inversao: varrer a tabela de
+  ponteiros-Thumb dos dados do segmento 12 procurando entradas cujo *slot de
+  escrita* seja `0x143e5008`. Custo: ~1 h, mecanico, sem execucao.
+- **H2 — codigo fora do segmento 11.** O segmento 11 e' a imagem APPS em
+  `0x1013a000`. Se a T2 for escrita pela camada de usuario L4 (VA `0xb0xxxxxx`,
+  PA `0x10030000`..`0x10110000`, segmentos 2-9), ela nao aparece no segmento 11.
+  Isso e' RE nova e nao esta orcada.
+- **H3 — o global nao tem escritor estatico**, e so ganha valor com o
+  subsistema de device ativo. Aí a via e' dinamica: rodar e observar, o que
+  esbarra no boot ser so-kernel.
+
+**Nenhuma das tres e' "chame e veja"**. E o plano precisa de uma decisao do
+operador antes de prosseguir, em vez de eu insistir num alvo que ja sei que
+falha.
+
+## Fase 0.2 (original, arquivada) — achar o escritor por chamada dirigida
+
+No probe (que já tem o firmware inteiro mapeado com `VA == PA` nos segmentos
+11/12/13 — **não** precisa do boot do LLE, nem de tradução VA→PA).
+
+1. Hook de escrita em `0x143e5008` (4 bytes; hook separado do da janela SDCC).
+2. Helper `call_and_watch(fn, args…)` reaproveitando `call_fn`: chama, e diz se
+   o global mudou e para qual valor.
+3. Chamadas, em ordem de efeito crescente:
+   - `0x10ce9106` — "registra driver", **suspeito principal**: por convenção
+     aloca estado por dispositivo, que é exatamente o que a T2 é.
+   - as funções de `dev_ops` dos demais clusters de referência que a Fase 0.0
+     apontar como registro de device.
+   - `0x10ce8ead` por último: sabemos que ela **lê** a T2.
+4. Log por chamada: PC de entrada, retorno, e se/variável do global.
+
+**Sinal de sucesso:** o global muda de 0 para não-nulo. Exige **dois** sinais
+concordantes: o global mudou **e** o retorno é plausível (evita sucesso por
+acidente com argumento errado).
+
+**Opcionalmente útil:** a primeira função a falhar pode ser interceptada para
+devolver 0/sucesso, para ver se a sequência de identify avança além de CMD7
+— isso isola a dependência e evita esperar pela T2 inteira.
+
+## Fase 0.3 — validar que a T2 é *utilizável* (gate explícito)
+
+Este é o passo que o plano anterior **não tinha**, e é onde um "deu certo" falso
+se esconde. Achou o escritor? Não basta. A T2 sintética pode estar com tamanho
+errado, sub-entradas sem os ponteiros de registro, ou o campo `+0xb` de estado
+com o valor que significa "já anexado".
+
+**Gate:** rodar de novo a fase E2 e exigir que a sequência de identify **avance
+além de CMD7** (≥ 2 comandos emitidos, e CMD16 presente). Se o escritor foi
+achado mas a sequência não avança, isso é um resultado **negativo** e precisa
+ser dito como tal, não contornado hand-crafted.
+
+## Fase 1 — GPIO + clock (só se a Fase 0 achou, mas faltar superfície)
+
+A "opção 2", agora condicional e não especulativa, porque sabemos exatamente
+qual função precisa de quê.
+
+Ordem: creator → `thunk_FUN_11265c38` (GPIO/TLMM, pinos 9/10/13) →
+`thunk_FUN_10145ed0` (clock-gating) → `INTR_ctl` (IRQ 18; trivial, só repassa) →
+reexecutar a Fase 0.
+
+Se o creator não precisar de GPIO, isto cai fora inteiro.
+
+## Fase 2 — varrer construtores (último recurso, não plano principal)
+
+73 tabelas de ponteiros-Thumb nos dados do segmento 12, e varrer todas chamando
+cada entrada **não é barato** — é um spray que vai alocar muito, registrar task e
+travar. O plano anterior tratou isso como "barato porque o harness existe", o que
+está errado.
+
+Só entra se a Fase 0.2directed falhar, e com: orçamento por chamada (2 M
+instruções, o que já existe), lista de endereços já conhecidos para pular, e
+interrompido no primeiro que escrever o global.
+
+## Correções a registrar no `notes/SDCC_FIRMWARE_MAP.md`
+
+1. A T2 é de runtime e consumida por `FUN_10b1afa0`, `FUN_10b1b0c4` e
+   `FUN_10ec792e` (a que trava) — não "código morto" como eu escrevi antes.
+2. `dev_ops` do SD em `0x1145ab08`, não `0x1145ab30`.
+3. **Minha afirmação de que as "16 referências" eram texto ASCII estava errada.**
+   Os 16 são os 16 pools distintos dos 30 loaders. O erro foi meu heurístico
+   ("12 bytes antes do pool são imprimíveis" ⇒ texto), não o dado. A conclusão de
+   fundo — nenhum dos 30 escreve — continua valendo, verificada por dataflow.
+4. As duas armadilhas de método que já custaram tempo: comparar **endereço** de
+   pool em vez de **valor** (dá zero hits), e ler `lsls #0x18` + `bmi` como bit 24
+   quando é bit **7**.
+
+## Orçamento e ponto de decisão
+
+| Fase | Custo | Entrega |
+|---|---|---|
+| 0.0 layout | ~1 h | layout do `hdev` derivado; lista de chamadas |
+| 0.1 assert | ~1 h | assert não-fatal, com 2 mutantes |
+| 0.2 writer | ~2 h | escritor da T2 achado **ou** negativo decisivo |
+| 0.3 validação | ~1 h | gate: identify avança além de CMD7 **ou** negativo |
+| 1 GPIO/clock | ~6-10 h | condicional |
+| 2 construtores | ~2 h + risco | último recurso |
+
+**Ponto de decisão após a Fase 0.3.** Se a identify completar: a T2 é sintética
+real, e o próximo alvo natural é a montagem hfat — que é um trabalho novo, a
+decidir com o usuário. Se falhar: entregar o diagnóstico com endereço exato, como
+já combinado, e parar.
+
+## Critérios de parada
+
+- Writer achado, mas a sequência não avança → **negativo**, reportado.
+- Writer exige superfície nova fora do orçamento (GPIO, VA→PA, boot do LLE) →
+  parar e orçar antes.
+- `0x10ce9106` entra em laço que só sai com GPIO → parar, é a fronteira da
+  Fase 1.
+- Nenhum dos construtores escreve dentro do orçamento → parar.
+
+Não fazer em nenhuma hipótese: chutar o layout da sub-entrada de 192 bytes, ou
+relaxar um gate para o teste passar. Um layout inventado é um falso positivo que
+ninguém consegue reprovar depois — foi exatamente por isso que a tentativa
+anterior de espelhar a T1 foi revertida.

@@ -216,6 +216,10 @@ Honesto, e deliberate:
 - **IRQ 15** — registrado junto com o 18, nunca caracterizado.
 - **Campos `+0x38`, `+0x40`, `+0x64/0x68` e `0xA0X00080`** — xrefados, nunca
   caracterizados.
+- **O registry walk que popula os slots de global do descritor de classe de
+  driver** — e, portanto, quem escreve `*(0x143e5008)`. Ver a secao acima: o
+  endereco e' campo indice 4 do descritor em `0x10ec8568`, e o consumo esta'
+  mapeado, mas o produtor nao.
 - **Os dois veneers `0x11166e50` / `0x11166e70`** — `blx` do `FUN_10ec7c1e`,
   medem ciclo. Decodificam como tabela ARM veneer, nao identificados. O probe os
   substitui por `mov r0,#0 ; bx lr` e imprime os bytes originais.
@@ -255,6 +259,42 @@ Nenhum escritor entre elas. `0x10b1afa0`, `0x10b1b0c4`, `0x10ec792e`,
 ele preenche um struct de **stack** a partir dos bytes de resposta do cartao,
 lendo `r2+4, +8, +9, +a, +b, +14..+17` — ou seja, e' o **parser de CSD**. A T2 ja
 deveria estar povoada quando ele roda.
+
+### A T2 e' campo de um descritor de classe de driver (achado de 2026-09-27)
+
+O endereco `0x143e5008` nao aparece solto: e' o **indice 4 de um descritor de
+classe de driver** em `0x10ec8568`, colado na string `"Unknown Driver"`:
+
+```
+indice 0  0x10a6ed0c   global da T1 (tabela de ponteiros de registro)
+indice 1  0x143e5260   outro global
+indice 2  0x143e5198   outro global
+indice 3  0x143e50d0   outro global
+indice 4  0x143e5008   A T2
+indice 5..8  0x10ec8360 0x10ec835c 0x10ec8358 0x10ec8354  (getters, Thumb)
+```
+
+Os getters sao thunks de 4 bytes, `ldr r0,[pc,#0x214] ; b 0x10ec82e4`.
+`0x10ec8360` e' o getter da T2.
+
+Isso fecha o layout da T2, que antes tinha uma contradicao apparent:
+
+```
+bloco de 0xc8 por driveno, byte +3 = slot
+sub-entrada em +8, com o driveno em *(i16*)(sub + 0)
+```
+
+O `0xc0` de passo de slot e' **folga**: o console tem um so slot SD, entao
+`slot` e' sempre 0 e `8 + 4*0xc0 > 0xc8` nunca acontece. A contradicao que motivou
+duas leituras erradas antes era o layout de multi-slot que este build nao usa.
+
+**E explica por que nao existe escritor por referencia literal:** o ponteiro da T2
+e' instalado por um *registry walk* de classe de driver que popula os slots de
+global do descritor. Os getters nao tem caller direto (0 chamadas no segmento 11) —
+sao alcancados pelas proprias posicoes de ponteiro do descritor, e o descritor so
+e' carregado por codigo do modulo `0x10ec8xxx`.
+
+O registry walk **nao foi localizado**. Ver §8.
 
 ### A parede, com precisao
 
