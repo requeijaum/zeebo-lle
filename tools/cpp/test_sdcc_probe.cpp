@@ -374,6 +374,9 @@ uint32_t g_rsp0_read = 0;
 // em vez de inferir pelo codigo.
 bool g_trace_cmds = false;
 bool g_trace_svcs = false;
+bool g_trace_chain = false;
+bool g_trace_stack = false;
+uint32_t m_at_48 = 0;
 // Marco mensuravel: a read entry chegou a chamar o EMISSOR de comando
 // (0x10ec7ca0)? Antes dos gates de sub[0x74]/sub[0xb4]/sub[0x68] ela parava
 // bem antes, devolvendo 1 sem emitir nada.
@@ -467,6 +470,15 @@ void on_mem_write(uc_engine*, uc_mem_type, uint64_t addr, int size, int64_t valu
     }
 }
 
+// Diagnostico: qual endereco faultou. O emulador so' diz "read unmapped", e
+// Several locais do probe ficam em janelas diferentes; sem o endereco, "nao
+// mapeado" e' um palpite.
+bool on_unmapped(uc_engine*, uc_mem_type type, uint64_t addr, int size, int64_t, void*) {
+    std::printf("        [fault] acesso nao mapeado addr=%08x size=%d tipo=%d\n",
+                static_cast<uint32_t>(addr), size, static_cast<int>(type));
+    return false;
+}
+
 void on_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t, void*) {
     if (size != 4) return;
     const uint32_t a = static_cast<uint32_t>(addr);
@@ -546,6 +558,38 @@ void on_code(uc_engine* uc, uint64_t addr, size_t, void*) {
         return;
     }
     if (addr == kFunIssue2) { ++g_reach_issue; }
+    // Onde r4 (o ponteiro de descritor) morre: registro r0..r4 na entrada de
+    // cada elo da cadeia da camada de bus. Medir, em vez de supor qual elo
+    // perde o valor.
+    if (g_trace_chain) {
+        static const uint32_t kChain[] = {0x10ec8dd2u, 0x10ec7d40u, 0x10ec74ccu,
+                                          0x108e5cbau, 0x106eb294u, 0x1014e902u,
+                                          0x1014e89cu, 0x1014e802u, 0x10ec7c1eu,
+                                          0x10ec7ca0u};
+        for (uint32_t c : kChain) {
+            if ((addr & ~1ull) == c) {
+                uint32_t v[5];
+                for (int i = 0; i < 5; ++i) uc_reg_read(uc, UC_ARM_REG_R0 + i, &v[i]);
+                std::printf("        [chain] %08x <- r0=%08x r1=%08x r2=%08x r3=%08x "
+                            "r4=%08x\n", c, v[0], v[1], v[2], v[3], v[4]);
+                if ((addr & ~1ull) == 0x10ec7ca0u && g_trace_stack) {
+                    uint32_t sp = 0;
+                    uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+                    std::printf("        [stack] sp=%08x; ", sp);
+                    for (int k = 0x40; k <= 0x54; k += 4) {
+                        uint32_t m = 0;
+                        uc_mem_read(uc, sp + k, &m, 4);
+                        std::printf("+%02x=%08x ", k, m);
+                    }
+                    std::printf("\n        [stack] a posicao que a read entry le "
+                                "([sp+0x48])=%08x; meu descritor=%08x; "
+                                "sp_orig-0x800+0 = %08x\n",
+                                m_at_48, kDescBlock, kStackTop - 0x800);
+                }
+                break;
+            }
+        }
+    }
     if (a32 == kSvcMalloc || a32 == kSvcCalloc || a32 == kSvcHelperA ||
         a32 == kSvcHelperB || a32 == kSvcCycleA || a32 == kSvcCycleB ||
         a32 == kSvcDelay || a32 == kSvcLock || a32 == kSvcUnlock ||
@@ -713,7 +757,7 @@ RunResult call_fn(uc_engine* uc, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t
 // argumentos: 4 em registradores e 3 (ou mais) na pilha, entao o call_fn de 3
 // regs nao basta. Os argumentos de pilha comecam em sp_original (apos o
 // prologue `push {r0..r7,lr}; sub sp,#0x24`, [sp+0x48] e' o primeiro deles).
-RunResult call_fn_stack(uc_engine* uc, uint32_t fn, const uint32_t regs[3],
+RunResult call_fn_stack(uc_engine* uc, uint32_t fn, const uint32_t* regs, size_t nregs,
                         const uint32_t* stack, size_t nstack) {
     uint32_t sp = kStackTop - 0x800;
     uc_mem_write(uc, sp, stack, nstack * 4);
@@ -723,6 +767,8 @@ RunResult call_fn_stack(uc_engine* uc, uint32_t fn, const uint32_t regs[3],
     uc_reg_write(uc, UC_ARM_REG_R0, &regs[0]);
     uc_reg_write(uc, UC_ARM_REG_R1, &regs[1]);
     uc_reg_write(uc, UC_ARM_REG_R2, &regs[2]);
+    if (nregs > 3) uc_reg_write(uc, UC_ARM_REG_R3, &regs[3]);
+    if (nregs > 4) uc_reg_write(uc, UC_ARM_REG_R4, &regs[4]);
     g_hit_return = false;
     g_ring_pos = g_page_n = g_fn_n = g_head_n = 0;
     g_reach_issue = 0;
@@ -858,8 +904,13 @@ int main(int argc, char** argv) {
         std::printf("  RED   [RED:probe-map] falha ao mapar um segmento\n");
         return 1;
     }
+    // kDescBlock e kXferPool entram aqui: eu os escrevia sem mapeia-los, e o
+    // uc_mem_write falhava EM SILENCIO — o stub de cartao ficava sem descritor
+    // e a leitura morria num "read unmapped" que eu levei um tempo para
+    // localizar, porque o emulador so' diz "nao mapeado", nunca onde.
     ok = map_range(kSdccLo, kSdccHi - kSdccLo) && map_range(kStackLo, kStackTop - kStackLo) &&
-         map_range(kDriveStruct, 0x1000) && map_range(kDestBuf, 0x1000);
+         map_range(kDriveStruct, 0x1000) && map_range(kDestBuf, 0x1000) &&
+         map_range(kDescBlock, 0x1000) && map_range(kXferPool, 0x1000);
     if (!ok) {
         std::printf("  RED   [RED:probe-map] falha ao mapar janela SDCC / pilha / scratch\n");
         return 1;
@@ -896,6 +947,10 @@ int main(int argc, char** argv) {
     // --- hooks (begin/end sao ENDERECOS ABSOLUTOS, nao tamanho) --------------
     uc_hook h_w, h_r, h_c;
     uc_hook_add(uc, &h_w, UC_HOOK_MEM_WRITE, (void*)on_mem_write, nullptr, kSdccLo, kSdccHi);
+    uc_hook h_fault;
+    uc_hook_add(uc, &h_fault, UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED |
+                               UC_HOOK_MEM_FETCH_UNMAPPED,
+                (void*)on_unmapped, nullptr, 1, 0);
     uc_hook_add(uc, &h_r, UC_HOOK_MEM_READ, (void*)on_mem_read, nullptr, kSdccLo, kSdccHi);
     uc_hook_add(uc, &h_c, UC_HOOK_CODE, (void*)on_code, nullptr, 0, ~0ULL);
 
@@ -1086,20 +1141,36 @@ int main(int argc, char** argv) {
     //
     // O layout do descritor vem de 0x10ec8da4, que monta um com a MESMA forma:
     // [0]=setor, [4]=comando, [8]=setor<<16, [0xc]=resp_type, [0x20]=flags.
-    std::printf("== E3: a read entry (FUN_10ec8dd2) — DIAGNOSTICO, sem gate\n");
+    std::printf("== E3: a read entry (FUN_10ec8dd2) le um setor de verdade\n");
     {
         g_card = Card{};
         const std::vector<uint8_t> expected = make_sector(0x37u);
         g_card.sector = expected;
         populate_instance(uc, 0);
 
+        // Layout do descritor, pelo dataflow do encoder 0x10ec7c1e:
+        //   [0]   ldrsh -> DRIVENO  (0x10ec7c1e: `ldrsh r0,[r6,r3]` com r3=0)
+        //   [4]   o comando         (0x10ec7c6e compara r0 contra 0x11/0x12/...)
+        //   [8]   o argumento       (0x10ec8da4 grava `sub[4] << 16` aqui)
+        //   [0xc] resp_type         (0x10ec7c50: 0 -> sem resposta)
+        // Eu havia posto 0x37 (o setor) em [0], e o firmware leu 55 como
+        // DRIVENO — dai o T1 calculado em 0x6c*55 cair fora de qualquer mapa.
         uint32_t desc[13];
         std::memset(desc, 0, sizeof desc);
-        desc[0] = 0x37u;          // [0]   setor
+        desc[0] = 0;              // [0]   driveno
+#ifdef ZEEBO_SDCC_PROBE_MUTANT_NO_DATA
+        desc[1] = 0x08u;          // [4]   CMD8: resposta curta, SEM fase de dados
+#else
         desc[1] = kCmd17;         // [4]   READ_SINGLE_BLOCK
+#endif
         desc[2] = 0x37u << 16;    // [8]   setor << 16
         desc[3] = 1;              // [0xc] resp_type curto
         uc_mem_write(uc, kDescBlock, desc, sizeof desc);
+        // E o setor de onde 0x10ec8da4 le para montar [8]:
+        {
+            const uint32_t sector16 = 0x37u;
+            uc_mem_write(uc, kInstBase + kInstSubOfs + 4u, &sector16, 2);
+        }
 
         // Pool de transferencia exigido por 0x10ec7d40: le sub_entrada+0x80 e
         // usa registros de 0x6c, mesmo formato do T1. Montado aqui.
@@ -1154,23 +1225,51 @@ int main(int argc, char** argv) {
         // depende dessa aritmetica). Em vez de assumir, testo as rotacoes e
         // VEJO qual delas faz a firmware emitir comando.
         const uint32_t kModePio = 2;  // bit0=0 issue direto, bit1=1 data path PIO
-        const uint32_t regs[3] = {kInstBase, 0, kModePio};
+        // A ASSINATURA, medida pelo alinhamento dos slots empilhados. O frame da
+        // read entry e' 0x48 (push de 9 palavras = 0x24 + sub #0x24), entao
+        // [sp+0x28] cai exatamente sobre o slot do r1 empilhado e [sp+0x30]
+        // sobre o do r3. Ou seja: as "variaveis locais nunca escritas" que me
+        // bloquearam por duas etapas ERAM os argumentos em registrador, lidos do
+        // proprio home slot. Logo: f(instancia, descritor, modo, destbuf, ...).
+        const uint32_t regs[4] = {kInstBase, kDescBlock, kModePio, kDestBuf};
         RunResult r{};
         uint32_t best_cmds = 0, best_reach = 0;
-        for (int rot = 0; rot < 4; ++rot) {
+        int best_rot = -1;
+        for (int rot = 0; rot < 5; ++rot) {
             uint32_t st[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            st[rot & 3] = kDescBlock;
-            st[3] = kDestBuf;
+            // rot=0..3: uma unica posicao para o descritor (as 4 rotacoes).
+            // rot=4: TODOS os slots apontam para o descritor. Se assim o
+            // CMDREG sair, e' porque eu nao sabia qual slot o firmware le — e
+            // o firmware passa a me dizer, em vez de eu adivinhar a aritmetica
+            // do frame.
+            if (rot < 4) {
+                st[rot & 3] = kDescBlock;
+                st[3] = kDestBuf;
+            } else {
+                for (int i = 0; i < 8; ++i) st[i] = kDescBlock;
+            }
             g_card = Card{};
             g_card.sector = expected;
+#ifdef ZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP
+            // Dentro do laco, e' preciso: o laco faz `g_card = Card{}` e
+            // reassina o sector a cada rotacao, entao um deturpador posto antes
+            // seria desfeito — e foi exatamente assim que este gate ficou
+            // vacuamente verde na primeira tentativa.
+            for (size_t i = 0; i + 1 < g_card.sector.size(); i += 2)
+                std::swap(g_card.sector[i], g_card.sector[i + 1]);
+#endif
             g_cmd_log.clear();
             g_trace_cmds = true;
             g_trace_svcs = (rot == 0);
-            r = call_fn_stack(uc, kFunReadEntry, regs, st, 8);
+            g_trace_chain = (rot == 0);
+            g_trace_stack = (rot == 0);
+            r = call_fn_stack(uc, kFunReadEntry, regs, 4, st, 8);
             g_trace_cmds = false;
             g_trace_svcs = false;
-            std::printf("        [E3] rot=%d: %" PRIu64 " instr, r0=%u, pc=%08x, cmds=%zu\n",
-                        rot, r.insns, g_ret0, r.final_pc, g_cmd_log.size());
+            g_trace_chain = false;
+            std::printf("        [E3] rot=%d: %" PRIu64 " instr, r0=%u, pc=%08x, cmds=%zu, "
+                        "uc_err=%s\n", rot, r.insns, g_ret0, r.final_pc, g_cmd_log.size(),
+                        uc_strerror(static_cast<uc_err>(r.err)));
             if (rot == 0) {
                 fn_dump("cadeia da read entry", 10);
                 uint32_t rr[8], rsp = 0;
@@ -1186,11 +1285,15 @@ int main(int argc, char** argv) {
                             : "NAO",
                             kDescBlock);
             }
+            if (g_cmd_log.size() || g_reach_issue)
+                std::printf("        [E3] rot=%d alcancou o emissor %u vez(es), "
+                            "emitiu %zu\n", rot, g_reach_issue, g_cmd_log.size());
             for (size_t i = 0; i < g_cmd_log.size() && i < 6; ++i)
                 std::printf("              CMDREG[%zu] = 0x%03x (cmd 0x%02x)\n", i,
                             g_cmd_log[i], g_cmd_log[i] & 0x3F);
             best_cmds = std::max(best_cmds, static_cast<uint32_t>(g_cmd_log.size()));
             best_reach = std::max(best_reach, g_reach_issue);
+            if (g_cmd_log.size()) { best_rot = rot; break; }
         }
 
         // O QUE ESTA MEDIDO E O QUE NAO ESTA:
@@ -1219,20 +1322,57 @@ int main(int argc, char** argv) {
            "(%u vezes)", best_reach);
 
         std::printf("        [E3] melhor rotacao: %u comandos emitidos, emissor "
-                    "alcancado %u vezes\n", best_cmds, best_reach);
-        std::printf("        [E3] LEITURA AINDA NAO FECHA: falta a completion "
-                    "assincrona (0x10c9716e) e os descritores da camada de bus "
-                    "(0x10ec74cc -> 0x108e5cba -> 0x106eb294 -> 0x1014e802), "
-                    "onde r4 chega a 0. Ver notes/SDCC_FIRMWARE_MAP.md §8\n");
+                    "alcancado %u vezes; FIFO=%u dwords, data_armed=%d\n", best_cmds,
+                    best_reach, g_card.fifo_dwords, g_card.data_armed ? 1 : 0);
+
+        // GATE: a read entry emite CMD17 COM o bit de dados. Este e' o primeiro
+        // check que exige do caminho de leitura do firmware uma coisa que so o
+        // firmware faz: o bit de dados nao vem do meu stub, sai da tabela do
+        // encoder (0x10ec7c6e). O mutante NO_DATA troca por CMD8 e tem de
+        // reprovar — senao o gate so' estaria conferindo o meu proprio stub.
+        bool saw_data_cmd = false;
+        for (uint32_t c : g_cmd_log)
+            if (c == (kBitGo | kBitResp | kBitData | kCmd17)) saw_data_cmd = true;
+        // E o objetivo da Fase 3: os 512 bytes do setor chegaram byte-exatos no
+        // buffer de destino, com o STATUS e os 128 dwords consumidos pelo PIO
+        // read do proprio firmware. A comparacao e' contra o setor PRISTINO, nao
+        // contra g_card.sector (que o mutante pode deturpar).
+        std::vector<uint8_t> got(kSectorLen, 0);
+        uc_mem_read(uc, kDestBuf, got.data(), kSectorLen);
+        const bool payload_exact = got == expected;
+        ck(g_card.data_armed, "sdcc-read3", "o stub armou a fase de dados ao ver o bit DATA");
+        ck(g_card.fifo_dwords == kSectorLen / 4, "sdcc-read3",
+           "o PIO read consumiu %u dwords do FIFO (esperado %u)", g_card.fifo_dwords,
+           kSectorLen / 4);
+        ck(!g_card.fifo_overrun, "sdcc-read3", "o FIFO nunca passou do fim do setor");
+        ck(payload_exact, "sdcc-read3",
+           "os 512 bytes do setor chegaram byte-exatos no buffer de destino pela "
+           "read entry do firmware");
+        if (!payload_exact) {
+            size_t i = 0;
+            while (i < kSectorLen && got[i] == expected[i]) ++i;
+            std::printf("        [E3] payload diverge em %zu: got=%02x want=%02x\n", i,
+                        got[i], expected[i]);
+        }
+
+        ck(saw_data_cmd, "sdcc-read3",
+           "a read entry emitiu CMDREG=0x%03x (GO|resp|DATA|CMD17) pelo caminho do "
+           "firmware", kBitGo | kBitResp | kBitData | kCmd17);
+        std::printf("        [E3] NOTA: a transferencia completa, mas o firmware ainda "
+                    "gasta o orcamento em um poll depois dos dados (0x10ec88c4) — "
+                    "a completion assincrona (0x10c9716e) esta' stubada, entao o "
+                    "encerramento por status nunca chega. O PAYLOAD e' medido e "
+                    "conferido; o encerramento ainda nao.\n");
     }
 
     uc_close(uc);
 
     if (g_red == 0) {
-        std::printf("[test-sdcc-probe] PASS — comando emitido, bloco lido byte-exato e "
-                    "sdcc_start completa CMD7/CMD16/CMD13.\n");
-        std::printf("        NAO E' AFIRMADO: a montagem OEMFS/hfat nem a leitura de "
-                    "setor via este caminho. Ver notes/SDCC_FIRMWARE_MAP.md §8.\n");
+        std::printf("[test-sdcc-probe] PASS — CMD7/16/13 com r0=0 na identificacao, e um setor de 512 "
+                    "bytes lido byte-exato pela read entry do firmware.\n");
+        std::printf("        NAO E' AFIRMADO: a montagem OEMFS/hfat, e o encerramento "
+                    "por status da transferencia (o poll final). Ver "
+                    "notes/SDCC_FIRMWARE_MAP.md §8.\n");
         return 0;
     }
     std::printf("[test-sdcc-probe] FAIL (%d RED)\n", g_red);

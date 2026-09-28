@@ -1087,7 +1087,19 @@ test-sdcc-probe: test_sdcc_probe
 	  echo "FAIL: mutante NO-COUNT nao reprovou em sdcc-read2"; \
 	  printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante NO-COUNT fica vermelho em sdcc-read2 (read nem chega ao emissor)"
-	@# Controle mutacional 7: o FIFO entrega os bytes trocados em pares — a
+	@# Controle mutacional 7: a read entry emite um comando SEM fase de dados
+	@# (CMD8) em vez de CMD17. O bit de dados nao vem do stub — sai da tabela
+	@# do encoder (0x10ec7c6e) — entao este mutante tem de reprovar em
+	@# sdcc-read3 tanto no CMDREG quanto no payload.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_NO_DATA=1 -o test_sdcc_probe_mutant \
+	  test_sdcc_probe.cpp -lunicorn
+	@out=$$(./test_sdcc_probe_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcc_probe_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante NO-DATA passou (o bit de dados e' vacuo)"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-read3'; then \
+	  echo "FAIL: mutante NO-DATA nao reprovou em sdcc-read3"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante NO-DATA fica vermelho em sdcc-read3 (CMD8 nao tem fase de dados)"
+	@# Controle mutacional 8: o FIFO entrega os bytes trocados em pares — a
 	@# comparacao byte-a-byte tem que pegar, senao ela e' vacua.
 	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP=1 -o test_sdcc_probe_mutant \
 	  test_sdcc_probe.cpp -lunicorn

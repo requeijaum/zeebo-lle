@@ -374,3 +374,39 @@ exige o alcance, e o mutante `NO_COUNT` reprova nele (7 mutantes no probe).
 assincrona (`0x10c9716e`, callback de conclusao) e' servico de plataforma que o
 probe stuba. E' um degrau maior que o anterior, e as tabelas de funcao dessas
 regioes sao as mesmas da vtable ainda nao localizada — as duas buscas convergem.
+
+
+## Atualizacao 4: FASE 3 FECHADA — o setor chega byte-exato
+
+Gate `sdcc-read3`: a read entry (`0x10ec8dd2`) emite **CMDREG=0x1451** (GO|resp|
+DATA|CMD17) e os **512 bytes chegam byte-exatos** no buffer de destino, com os
+128 dwords consumidos do FIFO pelo PIO read do firmware. Mutantes `NO_DATA` e
+`FIFO_SWAP` (8 no probe).
+
+Cinco portoes, e **cada um era um erro meu**:
+
+1. **`push {r0..r7,lr}` = 9 palavras (0x24), nao 8 (0x20).** Com `sub sp,#0x24` o
+   frame e' 0x48; minha conta dava 0x44 e eu lia `[sp+0x28]` como local morto.
+   `0x48-0x24 = 0x24` => `[sp+0x28]` cai sobre o slot do **r1** empilhado e
+   `[sp+0x30]` sobre o do **r3**. A "local nunca escrita" era o ARGUMENTO.
+   Assinatura: `f(inst, desc, modo, destbuf, ...)`. Mesma coisa em `[sp+0x10]`
+   de `0x10ec7d40`.
+2. **`uc_mem_write` falha em silencio** em janela nao mapeada. O emulador so' diz
+   "read unmapped", nunca ONDE. Hook de acesso nao mapeado resolveu na hora.
+3. **`[0]` do descritor e' o DRIVENO.** `ldrsh r0,[r6,r3]` com r3=0, e o
+   resultado entra em `muls r0, r3, r0` com 0xc8. Eu punha o setor la, e o
+   firmware leu driveno 55 — o T1 caiu em `0x6c*55`, fora de qualquer mapa.
+4. `sub+0xb4`, nao o registro do pool (`r7` e' endereco, nao ponteiro).
+5. block size em `[sp+0x10]` de `0x10ec7d40`; contagem em `sub+0x68`.
+
+**Nao fecha:** o ENCERRAMENTO. Apos os 128 dwords o firmware gasta o orcamento
+num poll em `0x10ec88c4`, porque a completion assincrona (`0x10c9716e`,
+`r2=0x800000`) e' servico de plataforma, stubado. Payload medido; encerramento
+por status, nao.
+
+**Busca da vtable: morta, e sei por que.** As tabelas onde os ponteiros aparecem
+nao sao vtables: a maior tem 249 pares `{ptr, 0xe51ff004}` cobrindo o firmware
+inteiro, com a cauda sendo a sequencia contigua das funcoes do driver SD. E' um
+REGISTRO PLANO de enderecos. Isso explica a read entry nao ter chamador direto:
+e' ponto de entrada registrado. E o par `0xe51ff004` e' dado, nao
+`ldr r0,[pc,#4]; bx lr` — o capstone nao decodifica essas regioes.
