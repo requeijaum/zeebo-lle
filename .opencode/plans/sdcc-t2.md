@@ -410,3 +410,34 @@ inteiro, com a cauda sendo a sequencia contigua das funcoes do driver SD. E' um
 REGISTRO PLANO de enderecos. Isso explica a read entry nao ter chamador direto:
 e' ponto de entrada registrado. E o par `0xe51ff004` e' dado, nao
 `ldr r0,[pc,#4]; bx lr` — o capstone nao decodifica essas regioes.
+
+
+## Atualizacao 5: um gate que nearly entrou errado, e a correcao
+
+O E3 passou a emitir **CMDREG=0x1451** (CMD17 com fase de dados) — gates
+`sdcc-read2` (alcance) e `sdcc-read3` (bit de dados), com mutantes `NO_COUNT` e
+`NO_DATA`. 8 mutantes no probe.
+
+**Mas o payload byte-exato e' EVIDENCIA, nao gate.** O byte count que
+`0x10ec7d40` devolve em `r6` vale `0x20020000` (o endereco do meu descritor), o
+PIO read e' chamado com `0x20010000` bytes, o bit 21 do STATUS para de subir, o
+poll em `0x10ec88c4` gira e o orcamento estoura em 4.003.333 de 4.000.000 — e
+mesmo assim os 512 bytes corretos chegam. Um gate "byte-exato" ficaria verde
+sobre uma leitura parcial de meio gigabyte. Payload, dwords, overrun e termino
+passaram a ser IMPRESSOS, nao cobrados.
+
+**O slot do byte count segue nao identificado.** Errei a aritmetica do frame duas
+vezes (push de 9 palavras = 0x24; o sp do hook e' o de ANTES do push). Em vez de
+calcular, semeio tres valores distintos em tres candidatos — e o firmware nao usa
+nenhum dos tres.
+
+**O detector de spin nao ve este spin:** o back-edge vai para `0x10ec88c2` e o
+detector compara o PC anterior; como os dois enderecos alternam, nenhum se repete
+20000x seguidas. So' o orcamento de instrucoes para. Um detector que nao ve um
+spin e' o mesmo erro de quase LESS, so' do outro lado.
+
+**Metodo:** acrescentei ao `FIFO-SWAP` a exigencia de reprovar em `sdcc-read3` com
+um `s.replace` SEM `assert`, e ele nao aplicou. Quase commitei a frase "reprova em
+`probe-data` E em `sdcc-read3`", sendo que so' a primeira era verdade. Todo
+`s.replace` de texto institucional precisa de `assert`: uma ancora que nao bate
+falha em silencio e o commit passa a afirmar o que ninguem testou.

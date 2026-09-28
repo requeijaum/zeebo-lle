@@ -1109,7 +1109,7 @@ test-sdcc-probe: test_sdcc_probe
 	if ! printf '%s\n' "$$out" | grep -q 'RED:probe-data'; then \
 	  echo "FAIL: mutante FIFO-SWAP falhou mas nao por probe-data"; \
 	  printf '%s\n' "$$out"; exit 1; fi; \
-	echo "OK: mutante FIFO-SWAP fica vermelho em probe-data (bytes conferidos)"
+	echo "OK: mutante FIFO-SWAP fica vermelho em probe-data (bytes conferidos no E1)"
 
 # Tier B: imagem hostil real (256 MiB, MBR+FAT32, LFN de 200 chars).
 # Sem ela -> exit 77 (SKIP); o agregado nunca a converte em PASS.

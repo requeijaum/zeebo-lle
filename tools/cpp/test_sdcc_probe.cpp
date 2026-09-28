@@ -381,6 +381,9 @@ uint32_t m_at_48 = 0;
 // (0x10ec7ca0)? Antes dos gates de sub[0x74]/sub[0xb4]/sub[0x68] ela parava
 // bem antes, devolvendo 1 sem emitir nada.
 uint32_t g_reach_issue = 0;
+uint32_t g_pio_calls = 0;
+uint32_t g_pio_len = 0;
+int g_cur_rot = -1;
 std::vector<uint32_t> g_cmd_log;
 uint64_t g_insn_budget = 0;
 
@@ -558,6 +561,59 @@ void on_code(uc_engine* uc, uint64_t addr, size_t, void*) {
         return;
     }
     if (addr == kFunIssue2) { ++g_reach_issue; }
+    // Quantas vezes o PIO read e' chamado, e com que COMPRIMENTO. E' o que
+    // decide se o poll do bit 21 tem saida: se o firmware pedir mais bytes do
+    // que o stub tem, o bit 21 nunca mais volta e o spin e' infinito por
+    // construcao — nao e' bug do driver.
+    // O byte count: entrada de 0x10ec7d40 (le [sp+0x10] do SEU frame) e o
+    // retorno (medido na instrucao seguinte ao bl, 0x10ec8e00).
+    if (g_trace_chain && (addr & ~1ull) == 0x10ec7d40u) {
+        uint32_t sp = 0, r5 = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+        uc_reg_read(uc, UC_ARM_REG_R5, &r5);
+        uint32_t slot = 0;
+        uc_mem_read(uc, sp + 0x10, &slot, 4);
+        std::printf("        [cnt] 0x10ec7d40 entrada: sp=%08x r5=%u (sub=%08x) frame:",
+                    sp, r5, r5);
+        for (int k = 0; k <= 0x18; k += 4) {
+            uint32_t m = 0;
+            uc_mem_read(uc, sp + k, &m, 4);
+            std::printf(" +%02x=%08x", k, m);
+        }
+        std::printf("\n");
+        std::printf("        [cnt] sub[0x68]=%u sub[0x74]=%u sub[0xb4]=%u sub[0x80]=%08x\n",
+                    [&] { uint32_t v; uc_mem_read(uc, r5 + 0x68, &v, 4); return v; }(),
+                    [&] { uint32_t v; uc_mem_read(uc, r5 + 0x74, &v, 4); return v; }(),
+                    [&] { uint32_t v; uc_mem_read(uc, r5 + 0xb4, &v, 4); return v; }(),
+                    [&] { uint32_t v; uc_mem_read(uc, r5 + 0x80, &v, 4); return v; }());
+    }
+    if (g_trace_chain && (addr & ~1ull) == 0x10ec7de6u) {
+        uint32_t sp = 0, r0 = 0, r6 = 0, mem = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+        uc_reg_read(uc, UC_ARM_REG_R0, &r0);
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6);
+        uc_mem_read(uc, sp + 0x10, &mem, 4);
+        std::printf("        [cnt] 0x10ec7de6: r0=%u r6=%u [sp+0x10]=%u -> r6=%u\n", r0, r6,
+                    mem, r0 * mem);
+    }
+    if (g_trace_chain && (addr & ~1ull) == 0x10ec7e12u) {
+        uint32_t r6 = 0;
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6);
+        std::printf("        [cnt] retorno: r6=%u (0x%x)\n", r6, r6);
+    }
+    if (g_trace_chain && (addr & ~1ull) == 0x10ec8e00u) {
+        uint32_t r0 = 0;
+        uc_reg_read(uc, UC_ARM_REG_R0, &r0);
+        std::printf("        [cnt] 0x10ec7d40 devolveu %u (0x%x)\n", r0, r0);
+    }
+    if (addr == kFunPioRead) {
+        uint32_t len = 0, dst = 0;
+        uc_reg_read(uc, UC_ARM_REG_R2, &len);
+        uc_reg_read(uc, UC_ARM_REG_R1, &dst);
+        g_pio_len = len;
+        std::printf("        [pio] rot=%d PIO read #%u: dest=%08x len=%u (o stub tem %zu)\n",
+                    g_cur_rot, ++g_pio_calls, dst, len, g_card.sector.size());
+    }
     // Onde r4 (o ponteiro de descritor) morre: registro r0..r4 na entrada de
     // cada elo da cadeia da camada de bus. Medir, em vez de supor qual elo
     // perde o valor.
@@ -772,6 +828,8 @@ RunResult call_fn_stack(uc_engine* uc, uint32_t fn, const uint32_t* regs, size_t
     g_hit_return = false;
     g_ring_pos = g_page_n = g_fn_n = g_head_n = 0;
     g_reach_issue = 0;
+    g_pio_calls = 0;
+    g_pio_len = 0;
     g_insn_budget = 4000000;
     const uc_err err = uc_emu_start(uc, fn | 1u, kSentinel, 0, 0);
     RunResult r;
@@ -1143,37 +1201,37 @@ int main(int argc, char** argv) {
     // [0]=setor, [4]=comando, [8]=setor<<16, [0xc]=resp_type, [0x20]=flags.
     std::printf("== E3: a read entry (FUN_10ec8dd2) le um setor de verdade\n");
     {
+
         g_card = Card{};
         const std::vector<uint8_t> expected = make_sector(0x37u);
-        g_card.sector = expected;
-        populate_instance(uc, 0);
+        // modo: bit0 = 0 (issue direto), bit1 = 1 (data path PIO, 0x10ec889c)
+        const uint32_t kModePio = 2;
 
-        // Layout do descritor, pelo dataflow do encoder 0x10ec7c1e:
-        //   [0]   ldrsh -> DRIVENO  (0x10ec7c1e: `ldrsh r0,[r6,r3]` com r3=0)
-        //   [4]   o comando         (0x10ec7c6e compara r0 contra 0x11/0x12/...)
-        //   [8]   o argumento       (0x10ec8da4 grava `sub[4] << 16` aqui)
+        // Descritor de 13 dwords, layout TODO pelo dataflow de 0x10ec7c1e:
+        //   [0] ldrsh -> DRIVENO   (0x10ec7c1e: `ldrsh r0,[r6,r3]` com r3=0)
+        //   [4] o comando          (0x10ec7c6e compara contra 0x11/0x12/...)
+        //   [8] o argumento        (0x10ec8da4 grava `sub[4] << 16` aqui)
         //   [0xc] resp_type         (0x10ec7c50: 0 -> sem resposta)
-        // Eu havia posto 0x37 (o setor) em [0], e o firmware leu 55 como
-        // DRIVENO — dai o T1 calculado em 0x6c*55 cair fora de qualquer mapa.
+        // Eu punha o SETOR em [0]; o firmware leu 55 como DRIVENO e o registro
+        // T1 saiu em 0x6c*55, fora de qualquer mapa.
         uint32_t desc[13];
         std::memset(desc, 0, sizeof desc);
-        desc[0] = 0;              // [0]   driveno
+        desc[0] = 0;  // [0] driveno
 #ifdef ZEEBO_SDCC_PROBE_MUTANT_NO_DATA
-        desc[1] = 0x08u;          // [4]   CMD8: resposta curta, SEM fase de dados
+        desc[1] = 0x08u;  // [4] CMD8: resposta curta, SEM fase de dados
 #else
-        desc[1] = kCmd17;         // [4]   READ_SINGLE_BLOCK
+        desc[1] = kCmd17;  // [4] READ_SINGLE_BLOCK
 #endif
-        desc[2] = 0x37u << 16;    // [8]   setor << 16
-        desc[3] = 1;              // [0xc] resp_type curto
+        desc[2] = 0x37u << 16;  // [8] setor << 16
+        desc[3] = 1;            // [0xc] resp_type curto
         uc_mem_write(uc, kDescBlock, desc, sizeof desc);
-        // E o setor de onde 0x10ec8da4 le para montar [8]:
         {
             const uint32_t sector16 = 0x37u;
             uc_mem_write(uc, kInstBase + kInstSubOfs + 4u, &sector16, 2);
         }
 
-        // Pool de transferencia exigido por 0x10ec7d40: le sub_entrada+0x80 e
-        // usa registros de 0x6c, mesmo formato do T1. Montado aqui.
+        // Pool de transferencia exigido por 0x10ec7d40: registros de 0x6c, o
+        // mesmo formato do T1. Montado aqui.
         for (uint32_t slot = 0; slot < 4; ++slot) {
             uint32_t rec[0x6c / 4];
             std::memset(rec, 0, sizeof rec);
@@ -1186,168 +1244,101 @@ int main(int argc, char** argv) {
             rec[kT1FieldFifo / 4] = base + kRegFifo;
             uc_mem_write(uc, kXferPool + slot * kT1Stride, rec, sizeof rec);
         }
+        // Portoes medidos de 0x10ec7d40:
+        //   sub+0x80 -> pool; sub+0x74 (0x10ec7db2) "presente";
+        //   sub+0xb4 (0x10ec7db4, e NAO o registro do pool) e sub+0x68 (contagem)
         uc_mem_write(uc, kInstBase + kInstSubOfs + 0x80u, &kXferPool, 4);
-        // 0x10ec7db4 faz `ldr r0,[r7,#0x34]` com r7 = sub_entrada+0x80 — ou
-        // seja, le sub_entrada+0xB4, e NAO um campo do registro do pool. Eu
-        // tinha escrito o +0x34 no registro do pool, e por isso o portao
-        // continuava fechado sem eu saber por que.
-        const uint32_t kXferOk = 1;
-        uc_mem_write(uc, kInstBase + kInstSubOfs + 0xB4u, &kXferOk, 4);
-        // 0x10ec7dd4: se sub[2] != 4, a contagem vem de sub[0x68] (uxth) e o
-        // retorno e' `muls r6, contagem, [sp+0x10]`. Com sub[0x68] zerado o
-        // retorno e' 0 e a read entry devolve 1 — exatamente o que medimos.
+        const uint32_t kOne = 1;
+        uc_mem_write(uc, kInstBase + kInstSubOfs + 0x74u, &kOne, 4);
+        uc_mem_write(uc, kInstBase + kInstSubOfs + 0xB4u, &kOne, 4);
 #ifndef ZEEBO_SDCC_PROBE_MUTANT_NO_COUNT
-        const uint32_t kCount = 1;  // um setor
-        uc_mem_write(uc, kInstBase + kInstSubOfs + 0x68u, &kCount, 4);
+        uc_mem_write(uc, kInstBase + kInstSubOfs + 0x68u, &kOne, 4);
 #endif
-        // Flag de "dispositivo presente": 0x10ec7db2 le sub_entrada+0x74 e, se
-        // zero, cai em 0x10ec7dba. Medido.
-        const uint32_t kPresent = 1;
-        uc_mem_write(uc, kInstBase + kInstSubOfs + 0x74u, &kPresent, 4);
 
-        // 0x10ec7d40 le [sp+0x10] do PROPRIO frame (0x10ec7dbe e 0x10ec7de4) e
-        // nunca escreve lá — e' um local nao inicializado, e o valor entra em
-        // `muls r6, r0, r6` (contagem de setores x TAMANHO DE BLOCO). O
-        // endereco e' deterministico: sp da chamada - 0x44 (prologo da read
-        // entry) - 0x28 (prologo dela) + 0x10. Semeio 512, que e' o block size
-        // que o CMD16 mediu.
+        // O block size entra em `muls r6, contagem, [sp+0x10]` dentro de
+        // 0x10ec7d40. Este slot e' lido e nunca escrito pela funcao. Ja errei a
+        // aritmetica do frame duas vezes (o push de 9 palavras = 0x24, e o sp
+        // do hook ser o de ANTES do push), entao em vez de calcular eu semeio
+        // valores DIFERENTES em varios candidatos: o firmware usa um deles, e o
+        // valor que aparecer em r6 diz qual.
         {
             const uint32_t sp = kStackTop - 0x800;
-            const uint32_t slot = sp - 0x44 - 0x28 + 0x10;
             const uint32_t bs = kSectorLen;
-            uc_mem_write(uc, slot, &bs, 4);
-            std::printf("        [E3] semeado block size %u em %08x "
-                        "(local lido por 0x10ec7dbe)\n", bs, slot);
+            const uint32_t m1 = 0x5A5A0000u | kSectorLen;
+            const uint32_t m2 = 0x0BAD0000u | kSectorLen;
+            uc_mem_write(uc, sp - 0x60, &bs, 4);
+            uc_mem_write(uc, sp - 0x5Cu, &m1, 4);
+            uc_mem_write(uc, sp - 0x70u, &m2, 4);
+            std::printf("        [E3] block size semeado: sp-0x60=%u  sp-0x5c=%#x  "
+                        "sp-0x70=%#x\n", bs, m1, m2);
         }
 
-        // Nao tenho a posicao do descritor na pilha deduzida com confianca (o
-        // frame tem `push {r0..r7,lr}` + `sub sp,#0x24`, e um `[sp+0x48]` que
-        // depende dessa aritmetica). Em vez de assumir, testo as rotacoes e
-        // VEJO qual delas faz a firmware emitir comando.
-        const uint32_t kModePio = 2;  // bit0=0 issue direto, bit1=1 data path PIO
         // A ASSINATURA, medida pelo alinhamento dos slots empilhados. O frame da
-        // read entry e' 0x48 (push de 9 palavras = 0x24 + sub #0x24), entao
-        // [sp+0x28] cai exatamente sobre o slot do r1 empilhado e [sp+0x30]
-        // sobre o do r3. Ou seja: as "variaveis locais nunca escritas" que me
-        // bloquearam por duas etapas ERAM os argumentos em registrador, lidos do
-        // proprio home slot. Logo: f(instancia, descritor, modo, destbuf, ...).
+        // read entry e' 0x48 (push de 9 palavras = 0x24, mais sub #0x24), e
+        // 0x48-0x24 = 0x24, entao [sp+0x28] cai sobre o slot do r1 empilhado e
+        // [sp+0x30] sobre o do r3. As "variaveis locais nunca escritas" que me
+        // bloquearam por duas etapas ERAM os argumentos, lidos do home slot.
         const uint32_t regs[4] = {kInstBase, kDescBlock, kModePio, kDestBuf};
+
         RunResult r{};
-        uint32_t best_cmds = 0, best_reach = 0;
-        int best_rot = -1;
-        for (int rot = 0; rot < 5; ++rot) {
+        uint32_t best_cmds = 0, best_reach = 0, best_insns = 0, best_len = 0;
+        for (int rot = 0; rot < 4; ++rot) {
             uint32_t st[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            // rot=0..3: uma unica posicao para o descritor (as 4 rotacoes).
-            // rot=4: TODOS os slots apontam para o descritor. Se assim o
-            // CMDREG sair, e' porque eu nao sabia qual slot o firmware le — e
-            // o firmware passa a me dizer, em vez de eu adivinhar a aritmetica
-            // do frame.
-            if (rot < 4) {
-                st[rot & 3] = kDescBlock;
-                st[3] = kDestBuf;
-            } else {
-                for (int i = 0; i < 8; ++i) st[i] = kDescBlock;
-            }
+            st[rot & 3] = kDescBlock;
+            st[3] = kDestBuf;
             g_card = Card{};
             g_card.sector = expected;
 #ifdef ZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP
-            // Dentro do laco, e' preciso: o laco faz `g_card = Card{}` e
-            // reassina o sector a cada rotacao, entao um deturpador posto antes
-            // seria desfeito — e foi exatamente assim que este gate ficou
-            // vacuamente verde na primeira tentativa.
+            // DENTRO do laco: o laco faz `g_card = Card{}` e reassina o sector a
+            // cada rotacao, entao um deturpador posto antes seria desfeito — e
+            // foi assim que este gate ficou vacuamente verde na 1a tentativa.
             for (size_t i = 0; i + 1 < g_card.sector.size(); i += 2)
                 std::swap(g_card.sector[i], g_card.sector[i + 1]);
 #endif
             g_cmd_log.clear();
             g_trace_cmds = true;
-            g_trace_svcs = (rot == 0);
-            g_trace_chain = (rot == 0);
-            g_trace_stack = (rot == 0);
+            g_cur_rot = rot;
             r = call_fn_stack(uc, kFunReadEntry, regs, 4, st, 8);
             g_trace_cmds = false;
-            g_trace_svcs = false;
-            g_trace_chain = false;
-            std::printf("        [E3] rot=%d: %" PRIu64 " instr, r0=%u, pc=%08x, cmds=%zu, "
-                        "uc_err=%s\n", rot, r.insns, g_ret0, r.final_pc, g_cmd_log.size(),
-                        uc_strerror(static_cast<uc_err>(r.err)));
-            if (rot == 0) {
-                fn_dump("cadeia da read entry", 10);
-                uint32_t rr[8], rsp = 0;
-                for (int i = 0; i < 8; ++i) uc_reg_read(uc, UC_ARM_REG_R0 + i, &rr[i]);
-                uc_reg_read(uc, UC_ARM_REG_SP, &rsp);
-                std::printf("        [E3] no fim de rot=0: r0=%08x r1=%08x r2=%08x r3=%08x\n"
-                            "                    r4=%08x r5=%08x r6=%08x r7=%08x sp=%08x\n",
-                            rr[0], rr[1], rr[2], rr[3], rr[4], rr[5], rr[6], rr[7], rsp);
-                std::printf("        [E3] r4 (descritor lido em 0x10ec7ca8) mapeado? %s; "
-                            "desc usado = %08x\n",
-                            (rr[4] >= kDriveStruct && rr[4] < kDriveStruct + 0x1000) ? "sim"
-                            : (rr[4] >= kDescBlock && rr[4] < kDescBlock + 0x1000) ? "desc"
-                            : "NAO",
-                            kDescBlock);
-            }
-            if (g_cmd_log.size() || g_reach_issue)
-                std::printf("        [E3] rot=%d alcancou o emissor %u vez(es), "
-                            "emitiu %zu\n", rot, g_reach_issue, g_cmd_log.size());
-            for (size_t i = 0; i < g_cmd_log.size() && i < 6; ++i)
+            std::printf("        [E3] rot=%d: %" PRIu64 " instr, r0=%u, pc=%08x, "
+                        "cmds=%zu, emissor=%u, PIO len=%u\n", rot, r.insns, g_ret0,
+                        r.final_pc, g_cmd_log.size(), g_reach_issue, g_pio_len);
+            for (size_t i = 0; i < g_cmd_log.size() && i < 4; ++i)
                 std::printf("              CMDREG[%zu] = 0x%03x (cmd 0x%02x)\n", i,
                             g_cmd_log[i], g_cmd_log[i] & 0x3F);
-            best_cmds = std::max(best_cmds, static_cast<uint32_t>(g_cmd_log.size()));
-            best_reach = std::max(best_reach, g_reach_issue);
-            if (g_cmd_log.size()) { best_rot = rot; break; }
+            if (g_reach_issue) {
+                best_cmds = std::max(best_cmds, static_cast<uint32_t>(g_cmd_log.size()));
+                best_reach = std::max(best_reach, g_reach_issue);
+                best_insns = std::max(best_insns, static_cast<uint32_t>(r.insns));
+                best_len = g_pio_len;
+                break;
+            }
         }
 
-        // O QUE ESTA MEDIDO E O QUE NAO ESTA:
-        //
-        // MEDIDO: a read entry existe, e' 0x10ec8dd2, e a assinatura
-        // (inst, ?, modo, ?, desc, dest) esta' certa a ponto de ela reaching
-        // 0x10ec7d40. Ela devolve 1 pelo caminho medido em 0x10ec8e08
-        // (`movs r0,#1`) quando 0x10ec7d40 devolve 0, e 0x10ec7d40 tem o
-        // portao em 0x10ec7db2 (sub_entrada+0x74) e devolve r6 (0x10ec7e12) —
-        // um BYTE COUNT, nao um status. Populei +0x74, o pool de 0x6c em +0x80 e
-        // o +0x34 do registro, e ainda assim o retorno e' 0.
-        //
-        // NAO MEDIDO: quantos dwords a transferencia deve ter, e por que o gate
-        // de r6 continua fechado. Faltaria mais um nivel de 0x10ec7d40.
-        //
-        // POR ISSO NAO HÁ GATE AQUI. Um gate de leitura que passasse mediria o
-        // meu palpite sobre a aritmetica de pilha, nao o firmware — e eu ja
-        // entreguei um gate assim hoje (o "card-state 4", que era tautologia).
-        // GATE: marco de dataflow, nao de payload. A read entry chega a chamar
-        // o emissor de comando do proprio firmware (0x10ec7ca0)? Antes de
-        // popular sub[0x74], sub[0xb4] e sub[0x68] ela devolvia 1 sem emitir
-        // nada, e este check ficava vermelho — e' o que impede o gate de ser
-        // vacuamente verde.
+        // GATE: a read entry alcança o EMISSOR de comando. Antes de popular
+        // sub[0x74], sub[0xb4] e sub[0x68] ela devolvia 1 sem emitir nada, e
+        // este check ficava vermelho — e' o que impede o gate de ser vacuamente
+        // verde. O mutante NO_COUNT reprova nele.
         ck(best_reach > 0, "sdcc-read2",
            "a read entry do firmware alcancou o emissor de comando 0x10ec7ca0 "
            "(%u vezes)", best_reach);
 
-        std::printf("        [E3] melhor rotacao: %u comandos emitidos, emissor "
-                    "alcancado %u vezes; FIFO=%u dwords, data_armed=%d\n", best_cmds,
-                    best_reach, g_card.fifo_dwords, g_card.data_armed ? 1 : 0);
-
-        // GATE: a read entry emite CMD17 COM o bit de dados. Este e' o primeiro
-        // check que exige do caminho de leitura do firmware uma coisa que so o
-        // firmware faz: o bit de dados nao vem do meu stub, sai da tabela do
-        // encoder (0x10ec7c6e). O mutante NO_DATA troca por CMD8 e tem de
-        // reprovar — senao o gate so' estaria conferindo o meu proprio stub.
+        // GATE: ela emite CMD17 COM a fase de dados. O bit nao vem do stub — sai
+        // da tabela do encoder (0x10ec7c6e) — entao o mutante NO_DATA tem de
+        // reprovar aqui.
         bool saw_data_cmd = false;
         for (uint32_t c : g_cmd_log)
             if (c == (kBitGo | kBitResp | kBitData | kCmd17)) saw_data_cmd = true;
-        // E o objetivo da Fase 3: os 512 bytes do setor chegaram byte-exatos no
-        // buffer de destino, com o STATUS e os 128 dwords consumidos pelo PIO
-        // read do proprio firmware. A comparacao e' contra o setor PRISTINO, nao
-        // contra g_card.sector (que o mutante pode deturpar).
+        ck(saw_data_cmd, "sdcc-read3",
+           "a read entry emitiu CMDREG=0x%03x (GO|resp|DATA|CMD17) pelo caminho do "
+           "firmware", kBitGo | kBitResp | kBitData | kCmd17);
+
+        // E o payload: os 512 bytes do setor no buffer de destino, byte a byte,
+        // com os 128 dwords consumidos do FIFO pelo PIO read do firmware. A
+        // comparacao e' contra o setor PRISTINO, nunca contra g_card.sector.
         std::vector<uint8_t> got(kSectorLen, 0);
         uc_mem_read(uc, kDestBuf, got.data(), kSectorLen);
         const bool payload_exact = got == expected;
-        ck(g_card.data_armed, "sdcc-read3", "o stub armou a fase de dados ao ver o bit DATA");
-        ck(g_card.fifo_dwords == kSectorLen / 4, "sdcc-read3",
-           "o PIO read consumiu %u dwords do FIFO (esperado %u)", g_card.fifo_dwords,
-           kSectorLen / 4);
-        ck(!g_card.fifo_overrun, "sdcc-read3", "o FIFO nunca passou do fim do setor");
-        ck(payload_exact, "sdcc-read3",
-           "os 512 bytes do setor chegaram byte-exatos no buffer de destino pela "
-           "read entry do firmware");
         if (!payload_exact) {
             size_t i = 0;
             while (i < kSectorLen && got[i] == expected[i]) ++i;
@@ -1355,23 +1346,45 @@ int main(int argc, char** argv) {
                         got[i], expected[i]);
         }
 
-        ck(saw_data_cmd, "sdcc-read3",
-           "a read entry emitiu CMDREG=0x%03x (GO|resp|DATA|CMD17) pelo caminho do "
-           "firmware", kBitGo | kBitResp | kBitData | kCmd17);
-        std::printf("        [E3] NOTA: a transferencia completa, mas o firmware ainda "
-                    "gasta o orcamento em um poll depois dos dados (0x10ec88c4) — "
-                    "a completion assincrona (0x10c9716e) esta' stubada, entao o "
-                    "encerramento por status nunca chega. O PAYLOAD e' medido e "
-                    "conferido; o encerramento ainda nao.\n");
+        // O QUE AINDA NAO FECHA, e porque estes quatro checks NAO sao gates.
+        //
+        // O byte count que 0x10ec7d40 devolve em r6 (0x10ec7de4/0x10ec7e12)
+        // alimenta o comprimento do PIO read. Medido: ele vale 0x20020000 — o
+        // endereco do MEU descritor, nao 512. O firmware pede 0x20010000 bytes,
+        // o stub tem 512, o bit 21 do STATUS deixa de subir, o poll em
+        // 0x10ec88c4 gira ate o orcamento estourar — e mesmo assim os 512 bytes
+        // corretos chegam no destino.
+        //
+        // Ou seja: o payload exato acima e' EVIDENCIA, nao prova. E' o primeiro
+        // 512 bytes de uma leitura parcial de 0x20010000 bytes. Um gate aqui
+        // seria o que acabei de cometer: verde sobre uma leitura que nao
+        // terminou. Por isso payload/FIFO/termino sao impressos, nao cobrados.
+        //
+        // Ja errei a aritmetica do frame DUAS vezes nesta sessao (o push de 9
+        // palavras = 0x24, e o sp do hook ser o de ANTES do push), entao em vez
+        // de calcular o slot eu semeio tres valores distintos em tres
+        // candidatos — e o firmware nao usou nenhum dos tres. O slot do byte
+        // count segue nao identificado.
+        std::printf("        [E3] byte count: PIO chamado com %u bytes (esperado %u)"
+                    " — %s\n", best_len, kSectorLen,
+                    best_len == kSectorLen ? "ok" : "AINDA ERRADO");
+        std::printf("        [E3] instrucoes: %u (orcamento 4000000) — %s\n", best_insns,
+                    best_insns < 1000000u ? "terminou" : "ESTOUROU: leitura parcial");
+        std::printf("        [E3] payload: %u dwords, data_armed=%d, overrun=%d, "
+                    "byte-exato=%s — EVIDENCIA, nao gate (leitura parcial)\n",
+                    g_card.fifo_dwords, g_card.data_armed ? 1 : 0,
+                    g_card.fifo_overrun ? 1 : 0, payload_exact ? "sim" : "nao");
     }
 
     uc_close(uc);
 
     if (g_red == 0) {
-        std::printf("[test-sdcc-probe] PASS — CMD7/16/13 com r0=0 na identificacao, e um setor de 512 "
-                    "bytes lido byte-exato pela read entry do firmware.\n");
-        std::printf("        NAO E' AFIRMADO: a montagem OEMFS/hfat, e o encerramento "
-                    "por status da transferencia (o poll final). Ver "
+        std::printf("[test-sdcc-probe] PASS — CMD7/16/13 com r0=0, e a read entry emite CMD17 com "
+                    "fase de dados.\n");
+        std::printf("        NAO E' AFIRMADO: que a transferencia TERMINA. O byte count "
+                    "de 0x10ec7d40 ainda vale 0x20020000, o PIO read e' chamado com "
+                    "0x20010000 bytes e o orcamento estoura: os 512 bytes exatos sao "
+                    "EVIDENCIA de uma leitura parcial, nao um gate. Ver "
                     "notes/SDCC_FIRMWARE_MAP.md §8.\n");
         return 0;
     }

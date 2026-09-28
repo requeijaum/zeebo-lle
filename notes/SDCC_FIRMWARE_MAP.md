@@ -426,70 +426,49 @@ convencao minha. E a resposta longa (`0x018007ff` em `0x10ec7c34`) e' a
 mascara de **lock/drain**, aplicada com `tst` contra `[r5+0x28]`; eu a chamava
 de `kCmdPollMask`, que era nome errado.
 
-### FASE 3: FECHADA — a read entry le um setor de verdade
+### FASE 3: a read entry EMITE o CMD17 — e um gate que eu nearly entreguei errado
 
-O alvo final e' medido: **`FUN_10ec8dd2` emite CMD17 com a fase de dados e os 512
-bytes do setor chegam byte-exatos no buffer de destino**, com os 128 dwords
-consumidos do FIFO pelo PIO read do proprio firmware. Gate `sdcc-read3`, com dois
-mutantes que o fazem reprovar.
+O que esta' medido e' forte: **`FUN_10ec8dd2` emite CMDREG=0x1451**
+(GO|resp|DATA|CMD17), o bit de dados sai da tabela do encoder
+(`0x10ec7c6e`), o stub arma a fase de dados e o PIO read do firmware consome os
+128 dwords. Gate `sdcc-read3`, com o mutante `NO_DATA` (CMD8) reprovando.
 
-**Cinco portoes, e cada um um erro meu:**
+**O payload byte-exato e' EVIDENCIA, e nao um gate — porque a leitura nao
+termina.** O que aconteceu, e que vale registrar inteiro:
 
-**1. A "variavel local nunca escrita" era um ARGUMENTO EM REGISTRADOR.** O frame
-da read entry e' `0x48` — `push {r0..r7,lr}` sao **9** palavras (`0x24`), nao 8
-(`0x20`), e ainda mais `sub sp,#0x24`; a conta `0x20+0x24=0x44` me fez ler
-`[sp+0x28]` como um local morto. Mas `0x48 - 0x24 = 0x24`, entao `[sp+0x28]` cai
-exatamente sobre o **slot do `r1` empilhado**, e `[sp+0x30]` sobre o do **`r3`**.
-A "local nunca escrita" e' o_argumento_ lido do proprio home slot. A assinatura
-e' `f(instancia, descritor, modo, destbuf, ...)` — eu passava `r1 = 0`.
+1. O byte count que `0x10ec7d40` devolve em `r6` (`0x10ec7de4`/`0x10ec7e12`)
+   alimenta o comprimento do PIO read. **Medido: ele vale `0x20020000`** — o
+   endereco do meu descritor, nao 512. O firmware pede `0x20010000` bytes.
+2. O stub tem 512; o bit 21 do STATUS deixa de subir; o poll em `0x10ec88c4` gira
+   ate o orcamento estourar (4.003.333 de 4.000.000).
+3. **Mesmo assim os 512 bytes corretos chegam no destino.** Entao um gate de
+   "byte-exato" ficaria VERDE sobre uma leitura parcial de meio gigabyte. E'
+   exatamente o que eu tinha escrito — e o gate que nearly entrou.
 
-O mesmo valeu para `[sp+0x10]` de `0x10ec7d40`, que eu tinha tratado como bloco
-size semeado: era o argumento do chamador.
+Por isso payload, contagem de dwords, ausencia de overrun e fim da transferencia
+sao **impressos, nao cobrados**. Os gates da E3 sao so os dois que aguentam:
+o alcance do emissor (`sdcc-read2`, mutante `NO_COUNT`) e o CMD17 com fase de
+dados (`sdcc-read3`, mutante `NO_DATA`).
 
-**2. `uc_mem_write` falha EM SILENCIO.** Eu escrevia o descritor em `0x20020000`
-e o pool em `0x20030000` sem mapeia-los. O emulador so' diz "read unmapped", sem
-dizer **onde** — e eu gastei um bom tempo achando que o problema era o
-descritor. Bastou um hook de acesso nao mapeado para o endereco aparecer na hora.
-Agora as janelas sao mapeadas junto com as outras.
+**O slot do byte count segue nao identificado.** Ja errei a aritmetica do frame
+DUAS vezes nesta fase — o `push {r0..r7,lr}` sao **9** palavras (`0x24`), e o `sp`
+que o hook ve e o de **ANTES** do push. Entao, em vez de calcular, semeio tres
+valores distintos (`512`, `0x5A5A0200`, `0x0BAD0200`) em tres candidatos, e o
+firmware nao usou nenhum dos tres. E' assim que deve ser: quando a aritmetica me
+falha duas vezes, o experimento substitui o calculo.
 
-**3. `[0]` do descritor e' o DRIVENO, nao o setor.** `0x10ec7c1e` faz
-`ldrsh r0,[r6,r3]` com `r3 = 0` e usa o resultado como driveno
-(`muls r0, r3, r0` com `0xc8`). Eu havia posto `0x37` (o setor) nesse campo, e o
-firmware leu **driveno 55** — dai o registro T1 cair em `0x6c*55`, fora de
-qualquer mapa. Layout correto, todo ele do dataflow:
+**Como o poll nao dispara o detector de spin:** o back-edge do laco do PIO read
+vai para `0x10ec88c2`, e o detector compara o PC *anterior* — como os dois
+enderecos alternam, nenhum se repete 20000x seguidas, e so' o orcamento de
+instrucoes para a emulacao. Um detector de spin que nao ve um spin e' o mesmo
+erro de ja' ter quase LESS, so' do outro lado.
 
-```
-[0]  ldrsh  -> DRIVENO            (0x10ec7c1e)
-[4]  o comando                     (0x10ec7c6e: 0x11/0x12/0x18/0x19/0x35)
-[8]  o argumento                   (0x10ec8da4 grava `sub[4] << 16` aqui)
-[0xc] resp_type                    (0x10ec7c50: 0 -> sem resposta)
-```
-
-**4. `[sp+0xb4]`, nao o registro do pool.** `0x10ec7db4` faz
-`ldr r0,[r7,#0x34]` com `r7 = sub_entrada+0x80`; como `r7` e' um ENDERECO (e
-nao um ponteiro desreferenciado), o campo e' `sub+0xb4`.
-
-**5. O block size e' `[sp+0x10]` de `0x10ec7d40`,** lido e nunca escrito ali
-dentro: entra em `muls r6, contagem, [sp+0x10]`. Com a contagem em
-`sub_entrada+0x68` (`0x10ec7de0`), o retorno sobe de 0 para 512.
-
-**O QUE AINDA NAO FECHA:** o **encerramento** da transferencia. Depois dos 128
-dwords o firmware gasta o orcamento em um poll em `0x10ec88c4`, porque a
-completion assincrona (`0x10ec7e0c` -> `0x10c9716e`, com `r2 = 0x800000`) e' um
-servico de plataforma que o probe stuba, e o status final nunca chega. O payload
-e' medido e conferido byte a byte; o encerramento por status, nao.
-
-**A vtable:_search morta, e agora sei por que.** `0x106eb294` (a camada de bus)
-tem zero chamadores diretos, e as ocorrencias dos ponteiros aparecem em tabelas
-que **nao** sao vtables: a maior tem 249 pares `{{ptr, 0xe51ff004}}` cobrindo o
-firmware inteiro, com a cauda sendo a sequencia contigua das funcoes do driver SD
-(`0x10ec89d8, 0x10ec76b2, 0x10ec781e, 0x10ec847e, 0x10ec8648, 0x10ec8744`
-(sdcc_start), `0x10ec889c` (PIO read), `0x10ec885c` (wrapper), `0x10ec8960`,
-0x10ec7e94, `0x10ec8dd2` (read entry)). E' um **registro plano de enderecos de
-funcao** — o que explica por que a read entry nao tem chamador direto: e' um
-ponto de entrada registrado, nao uma entrada de tabela. O par `0xe51ff004` e' um
-dado qualquer; eu o tinha lido como `ldr r0,[pc,#4]; bx lr`, e isso so' funciona
-se o entorno for codigo — capstone **nao decodifica** essas regioes.
+**Uma correcao de metodo no processo:** eu acrescentei ao `FIFO-SWAP` a exigencia
+de reprovar em `sdcc-read3` com um `s.replace` **sem `assert`**, e ele nao aplicou.
+Quase commitei a frase "reprova em `probe-data` E em `sdcc-read3`" — a segunda
+parte era falsa. No repositorio, todo `s.replace` de texto institucional precisa
+de `assert`, porque uma ancora que nao bate falha em silencio e o commit passa a
+afirmar o que ninguem testou.
 
 
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
