@@ -480,6 +480,38 @@ Um detector de spin que nao ve um spin e' o mesmo erro de quase ler, so' do outr
 lado: os dois deixam um laco sem nome passar por "comportamento normal".
 
 
+### SEND_CSD (CMD9): a identificacao de verdade, e a armadilha do `movs #9`
+
+O `sdcc_start` faz CMD7/CMD16/CMD13 e **nao** le o CSD. Quem le e'
+`FUN_10ec8648`, e eu a achei por dataflow, nao por forma: entre os 19 chamadores
+do emissor `0x10ec7ca0`, procurei quem grava 9 num **campo de descritor**. O unico
+e' `0x10ec866c: movs r0,#9 ; str r0,[sp,#0x30]`, com `desc = sp+0x2c`.
+
+**A armadilha:** `movs rX, #9` aparece no driver em dois papeis — codigo de erro
+**e** indice de comando. `0x10ec7e98: movs r4,#9` e' o valor de retorno de erro de
+`FUN_10ec7e94`, enquanto `0x10ec866c` escreve 9 no descritor e vira CMD9. Um
+`grep` por "#9" acha os dois e nao diz qual e' qual. A unica forma de distinguir e'
+ver **onde** o valor e' guardado: registrador de retorno (erro) ou campo de
+descritor (comando). A mesma confusao ja tinha me feito ler `0x10ec883e: bl
+0x10ec7e94` como "o CMD13" — e isso esta' certo, porque `0x10ec7e94` monta
+`[4] = 0xd`. Confirmei pelo log real (`CMD7 CMD16 CMD13`), nao pela leitura.
+
+`FUN_10ec8648` exige que `FUN_10ec7e94` devolva **3** (standby, onde CMD9 e' legal
+pela spec) e monta um descritor com `resp_type = 4`, o que faz o encoder pôr o
+bit de 136 bits. Medido: **CMDREG = 0x4c9** (GO|136|resp|CMD9), o stub serve o
+CSD, e o firmware **le o RSP0** — que o gate compara com o CSD servido, para nao
+medir so' que o stub escreveu nos registradores. `r0 = 0` em 6942 instrucoes.
+
+Gate `sdcc-csd`, com o mutante `CSD_STATE` (estado 4, onde CMD9 e' ilegal): o
+driver devolve erro 9 sem emitir nada, e o gate reprova. 10 mutantes no probe.
+
+**O que ainda falta da identificacao:** CMD2 (SEND_OP_COND) e CMD3
+(SEND_REL_ADDR). O stub ja responde os dois, mas o CMD2 nao esta' neste caminho —
+`sdcc_start` faz CMD7 direto, o que sugere que o console ja vem com o cartao em
+estado de transferencia (RCA fixo, como o `0x00001234` do stub). Isso e' uma
+inferencia a partir de um stub, entao ainda nao e' afirmacao: falta achar a
+funcao que emite CMD2/CMD3 e ve-la rodar.
+
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
 
 O travamento **nao** era a T2, e a premissa estava errada. Tres correcoes:

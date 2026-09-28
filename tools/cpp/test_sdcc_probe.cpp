@@ -49,6 +49,10 @@ constexpr uint32_t kFunPioRead   = 0x10ec889cu;  // leitura PIO
 // A read entry, achada por chamadores de 0x10ec889c e 0x10ec885c (ambos
 // chamados de dentro dela). Ver o bloco E3.
 constexpr uint32_t kFunReadEntry = 0x10ec8dd2u;
+// SEND_CSD. Achei por dataflow: entre os 19 chamadores do emissor 0x10ec7ca0,
+// o unico que grava 9 num CAMPO DE DESCRITOR (e nao num registrador de
+// retorno) e' 0x10ec866c -> `movs r0,#9 ; str r0,[sp,#0x30]`, com desc = sp+0x2c.
+constexpr uint32_t kFunSendCsd   = 0x10ec8648u;
 
 // --- janela SDCC: os 4 slots, do mais baixo ao mais alto -------------------
 constexpr uint32_t kSdccLo = 0xC1400000u;
@@ -330,6 +334,9 @@ struct Card {
     // em `movs r6,#9` e devolve erro.
     uint32_t card_status = 0x00000800u;  // (>>9)&0xF == 4, estado "tran"
     uint32_t rsp[4] = {0, 0, 0, 0};
+    // A ultima resposta de 136 bits servida, para o gate do SEND_CSD.
+    bool long_rsp_served = false;
+    uint32_t long_rsp_cmd = 0;
     // STATUS bit 7 = "cartao pronto". O wait-for-ready de FUN_10ec7466 faz
     // `lsls r0,#0x18` + `bmi`: desloca 24 e testa o sinal, logo o bit testado
     // e' 7 (7+24=31), NAO o 24 — ler "24" aqui foi o erro que custou uma volta.
@@ -417,6 +424,8 @@ void on_card_command(uint32_t cmd, uint32_t cmdreg) {
     if (cmdreg & 0x80u) {  // resposta de 136 bits: CID (CMD2) ou CSD (CMD9)
         const uint32_t* src = (cmd == 0x02u) ? g_card.cid : g_card.csd;
         for (int i = 0; i < 4; ++i) g_card.rsp[i] = src[i];
+        g_card.long_rsp_served = 1;   // para o gate do E4
+        g_card.long_rsp_cmd = cmd;
         return;
     }
     if (!(cmdreg & 0x40u)) return;  // sem resposta
@@ -1434,15 +1443,67 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---------------------------------------------------------------- E4
+    // SEND_CSD: a identificacao de verdade do cartao (o CID/CSD), que o
+    // sdcc_start NAO faz — ele so' faz CMD7/CMD16/CMD13.
+    std::printf("== E4: SEND_CSD (CMD9) pelo caminho do firmware\n");
+    {
+        g_card = Card{};
+        g_card.csd[0] = 0x400e0032u;  // CSD v2, SCC, 512-byte sectors
+        g_card.csd[1] = 0x5a26f3fbu;
+        g_card.csd[2] = 0xffe8e90bu;
+        g_card.csd[3] = 0x92404059u;
+        populate_instance(uc, 0);
+        // 0x10ec8648 exige que 0x10ec7e94 (SEND_STATUS) devolva 3 — estado
+        // standby, onde CMD9 e' legal pela spec. Medido: `cmp r0,#3 ; beq`.
+#ifdef ZEEBO_SDCC_PROBE_MUTANT_CSD_STATE
+        g_card.card_status = 0x00000800u;  // MUTANTE: estado 4, onde CMD9 e' ilegal
+#else
+        g_card.card_status = 0x00000600u;  // (>>9)&0xF == 3 = standby
+#endif
+
+        // Argumento: [0] = driveno (u16), [4] = o valor que vai para desc[8].
+        uint32_t arg[2] = {0, 0};
+        uc_mem_write(uc, kDriveStruct, arg, sizeof arg);
+
+        g_cmd_log.clear();
+        g_card.cmds.clear();
+        g_trace_cmds = true;
+        g_rsp0_read = 0xDEADBEEFu;  // zera para o gate: o RSP0 lido tem de ser o CSD
+        const RunResult r = call_fn(uc, kFunSendCsd, kDriveStruct, 0, 0);
+        g_trace_cmds = false;
+        std::printf("        [E4] %" PRIu64 " instr, r0=%u, pc=%08x, cmds=%zu\n", r.insns,
+                    g_ret0, r.final_pc, g_cmd_log.size());
+        for (size_t i = 0; i < g_cmd_log.size(); ++i)
+            std::printf("              CMDREG[%zu] = 0x%03x (cmd 0x%02x)\n", i,
+                        g_cmd_log[i], g_cmd_log[i] & 0x3F);
+        for (size_t i = 0; i < g_card.cmds.size(); ++i)
+            std::printf("              cmd[%zu] = 0x%02x\n", i, g_card.cmds[i]);
+
+        bool saw_csd = false;
+        for (uint32_t c : g_cmd_log)
+            if ((c & 0x3Fu) == 0x09u) saw_csd = true;
+        ck(saw_csd, "sdcc-csd", "a firmware emitiu CMD9 (SEND_CSD) pelo caminho do driver");
+        ck(g_card.long_rsp_served, "sdcc-csd", "o stub serviu a resposta de 136 bits");
+        ck(g_card.long_rsp_cmd == 0x09u, "sdcc-csd", "a resposta longa foi para o CMD9 (CSD), nao CID");
+        // E que o firmware CONSUMIU o CSD: o RSP0 que ele leu tem de ser o
+        // primeiro dword do CSD que o stub serviu. Sem este check, o gate
+        // passaria so' porque o stub escreveu nos registradores.
+        std::printf("        [E4] RSP0 lido pelo firmware = %08x (csd[0]=%08x)\n",
+                    g_rsp0_read, g_card.csd[0]);
+        ck(g_rsp0_read == g_card.csd[0], "sdcc-csd",
+           "o firmware leu o CSD do cartao no RSP0 (%08x)", g_card.csd[0]);
+        ck(r.returned && g_ret0 == 0, "sdcc-csd",
+           "SEND_CSD devolveu 0 (ok) em %" PRIu64 " instr", r.insns);
+    }
+
     uc_close(uc);
 
     if (g_red == 0) {
-        std::printf("[test-sdcc-probe] PASS — CMD7/16/13 com r0=0, e a read entry emite CMD17 com "
-                    "fase de dados.\n");
-        std::printf("        NAO E' AFIRMADO: que a transferencia TERMINA. O byte count "
-                    "de 0x10ec7d40 ainda vale 0x20020000, o PIO read e' chamado com "
-                    "0x20010000 bytes e o orcamento estoura: os 512 bytes exatos sao "
-                    "EVIDENCIA de uma leitura parcial, nao um gate. Ver "
+        std::printf("[test-sdcc-probe] PASS — identificacao CMD7/16/13 com r0=0, SEND_CSD (CMD9) "
+                    "com o CSD lido, e um setor lido byte-exato pela read entry.\n");
+        std::printf("        NAO E' AFIRMADO: a montagem OEMFS/hfat, nem CMD2/CMD3 "
+                    "(SEND_OP_COND/SEND_REL_ADDR, o CMD2 fica fora deste caminho). Ver "
                     "notes/SDCC_FIRMWARE_MAP.md §8.\n");
         return 0;
     }

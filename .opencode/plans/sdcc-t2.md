@@ -471,3 +471,27 @@ Mutante novo `BAD_LEN` (o block size errado): reprova no gate de comprimento.
 Exigencia do `FIFO-SWAP` em `sdcc-read3` restaurada — desta vez com `assert` no
 `s.replace`, depois que a versao sem `assert` aplicou nada e eu nearly commitei
 uma afirmacao falsa.
+
+
+## Atualizacao 7: SEND_CSD (CMD9) — a identificacao de verdade
+
+Gate `sdcc-csd`: `0x10ec8648` emite **CMDREG=0x4c9** (GO|136|resp|CMD9) e o
+firmware **le o RSP0** com o CSD que o stub serviu. `r0 = 0` em 6942 instrucoes.
+10 mutantes (novo: `CSD_STATE`).
+
+Achei por dataflow: entre os 19 chamadores do emissor, o unico que grava 9 num
+**campo de descritor** e' `0x10ec866c: movs r0,#9 ; str r0,[sp,#0x30]`.
+
+**A armadilha:** `movs rX, #9` aparece no driver em dois papeis — codigo de erro
+(`0x10ec7e98: movs r4,#9`, o retorno de erro de SEND_STATUS) e indice de comando
+(`0x10ec866c`). `grep` por "#9" acha os dois. So' ver ONDE o valor e' guardado
+distingue: registrador de retorno ou campo de descritor. E' a mesma familia do
+bit 24-vs-7 e do literal pool: o valor e' o mesmo, o SIGNIFICADO vem do uso.
+
+`0x10ec8648` exige que SEND_STATUS devolva **3** (standby, onde CMD9 e' legal pela
+spec) e monta `resp_type = 4`, o que faz o encoder por o bit de 136 bits.
+
+**Falta:** CMD2 (SEND_OP_COND) e CMD3 (SEND_REL_ADDR). O stub responde os dois,
+mas `sdcc_start` faz CMD7 direto — o que sugere RCA fixo (o `0x00001234` do
+stub). Isso e' inferencia a partir de um stub, entao ainda nao e' afirmacao: falta
+achar a funcao que emite CMD2/CMD3 e ve-la rodar.

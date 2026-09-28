@@ -1113,7 +1113,19 @@ test-sdcc-probe: test_sdcc_probe
 	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-read3'; then \
 	  echo "FAIL: mutante BAD-LEN nao reprovou em sdcc-read3"; printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante BAD-LEN fica vermelho em sdcc-read3 (comprimento errado)"
-	@# Controle mutacional 9: o FIFO entrega os bytes trocados em pares — a
+	@# Controle mutacional 9: o cartao responde estado 4 em vez de 3 no
+	@# SEND_STATUS. 0x10ec8648 exige 3 (standby, onde CMD9 e' legal pela spec), e
+	@# devolve erro 9 sem emitir o CMD9. O gate do CSD tem de reprovar — senao ele
+	@# so' mediria que o stub escreveu nos registradores.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_CSD_STATE=1 -o test_sdcc_probe_mutant \
+	  test_sdcc_probe.cpp -lunicorn
+	@out=$$(./test_sdcc_probe_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcc_probe_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante CSD-STATE passou (o CSD e' vacuo)"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-csd'; then \
+	  echo "FAIL: mutante CSD-STATE nao reprovou em sdcc-csd"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante CSD-STATE fica vermelho em sdcc-csd (CMD9 exige estado 3)"
+	@# Controle mutacional 10: o FIFO entrega os bytes trocados em pares — a
 	@# comparacao byte-a-byte tem que pegar, senao ela e' vacua.
 	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP=1 -o test_sdcc_probe_mutant \
 	  test_sdcc_probe.cpp -lunicorn
