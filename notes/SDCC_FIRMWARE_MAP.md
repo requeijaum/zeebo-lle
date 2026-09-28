@@ -550,52 +550,69 @@ Gate `sdcc-opcond` + mutante `NO_LONG_RSP` (o driver pede 136 bits e o stub fing
 que nao viu): reprova em `sdcc-csd` **e** `sdcc-opcond`. **11 mutantes no probe.**
 
 
-### A CAMADA DE FILESYSTEM: onde ela esta', e o que ja sabemos dela
+### A CAMADA DE FILESYSTEM: nao esta' nesta imagem (medido, e corrige o que eu escrevi)
 
-O objetivo original (levar um LFN hostil ate o `strcpy`) passa pelo OEMFS/hfat.
-Rastreei a superficie pelo dump, e ela **esta' compilada dentro da imagem** — as
-minhas primeiras leituras de que o codigo vivia so' no modulo `.mif` estavam
-erradas. Os nomes-fonte estao todos presentes:
+Eu escrevi antes que o OEMFS/hfat "esta' compilado dentro da imagem". **Medi, e e'
+falso.** As strings estao todas la (152 nomes com `OEMFS`/`hfat`), mas **nenhum
+codigo da imagem as referencia**.
 
-```
-..\..\apps\nonpkbrew\pk\src\msm\OEMFS.c
-fs_ext_hfat.c   hfat_common.c   hfat_lfn.c   hfat_port_f.c
-```
-
-E a API completa, pelas strings de trace: `OEMFS_Open/Close/Read/Write/Seek/
-Tell/Truncate/Remove/Rename/Rmdir/Mkdir/NativePath/MCPNativePath/GetNativePath/
-GetMCPNativePath/GetFreeSpaceEx/SpaceAvail/SpaceUsed/Test/GetAttributes/
-GetOpenFileAttributes/GetOpenFileSize/FillInfo/EnumStart/EnumNext/EnumStop`.
-
-**O detalhe que interessa ao H2/H3:** existem **pools de buffer nomeados** no
-hfat, e um deles e' explicitamente o de intermediarios de LFN:
+O teste foi direto, depois de eu mapear os segmentos de verdade (minhas varreduras
+anteriores falhavam porque so' cobriam o segmento 11):
 
 ```
-Out of hfat Path buffers
-Out of hfat f_name buffers
-Out of hfat f_lfnint buffers
-Attempt to free bad hfat f_lfnint buffer
-Attempt to free bad hfat f_name buffer
-Attempt to free bad hfat path buffer
-Invalid drive letter used for hfat mount
+OEMFS_Open("%s",%d)                  @ 0x10aefca8   ptr-literais=0   ldr[pc]=0
+OEMFS_Read(%d,%p,%d)                 @ 0x10aeff64   ptr-literais=0   ldr[pc]=0
+OEMFS_NativePath("%s")=>"%s"         @ 0x10aefc3c   ptr-literais=0   ldr[pc]=0
+Invalid drive letter used for hfat mount @ 0x108c2257  ptr=1  ldr[pc]=0
 ```
 
-`f_lfnint` e' o pool de "LFN intermediate" — a estrutura que um nome longo
-adversarial precisa ocupar, e o primeiro candidato a exhaustao. A formatacao do
-cartao segue `%s.mif` e `fs:/mif/19917.mif`, ou seja, applets sao modulos
-carregados do cartao; o OEMFS, nao.
+**Zero** referencias, tanto como ponteiro literal em qualquer lugar do arquivo
+quanto como destino de um `ldr rX,[pc,#imm]`. As duas strings do hfat que tem uma
+referencia apontam para um registro de 2 entradas `{msg, arquivo}` em
+`0x10e657a8` — e **esse registro tambem nao tem nenhuma referencia**.
 
-**O que a tabela de asserts entrega, e o que nao.** As strings sao referenciadas
-por uma tabela de registros `{ptr_nome_da_funcao, ptr_arquivo, linha, ...}`. No
-dump ela e' **fina**: `OEMFS.c` tem 2 entradas (`@@@ OEMFS_Open`,
-`@@@ OEMFS_Read`) e `hfat_lfn.c` tem 4 (`Some called _towchar`,
-`Someone called _fromwchar`, `Global find2 Buffer in use`). Isso **nao** localiza
-o codigo de LFN — sao pontos de trace, nao a tabela de funcoes. Localizar exige
-rastrear as estruturas do pool, que e' trabalho proprio.
+A mesma coisa vale para a tabela de asserts. O formato do registro e'
+`{msg, arquivo, 1, linha, 16}`, 20 bytes, e a tabela decodifica assim:
 
-Entao, com honestidade: **o caminho do driver ate o setor esta' fechado e medido;
-a montagem do filesystem em cima dele nao esta' medida.** Nada do hfat foi
-exercitado, e o gate nao finge o contrario.
+```
+'Some called _towchar'          hfat_lfn.c      linha 222
+'Someone called _fromwchar'     hfat_lfn.c      linha 2158
+'Global find2 Buffer in use'    hfat_lfn.c      linha 2240
+'Global find2 Buffer in use'    hfat_lfn.c      linha 350
+'Out of hfat Path buffers'      hfat_port_f.c   linha 377
+'Attempt to free bad hfat path buffer'  hfat_port_f.c  linha 419
+'Out of hfat f_name buffers'    hfat_port_f.c   linha 446
+'Attempt to free bad hfat f_name buffer' hfat_port_f.c  linha 488
+'Out of hfat f_lfnint buffers'  hfat_port_f.c   linha 515
+'Attempt to free bad hfat f_lfnint buffer' hfat_port_f.c  linha 534
+```
+
+Dois fatos que isso corrige:
+
+1. **O pool de LFN nao e' do `hfat_lfn.c`** — e' do `hfat_port_f.c` (linhas
+   377..534). A logica de LFN esta' no `lfn`; a gestao dos pools esta' no `port`.
+   Eu tinha atribuido as mensagens de pool ao arquivo errado.
+2. **A tabela de asserts nao tem referencia nenhuma** — zero. E' metadado
+   retido pelo linker, nao uma tabela de funcoes. Eu tinha falado que ela "nao
+   localiza o codigo"; a medicao mostra que ela nao e' *nem consumida*.
+
+**Conclusao, e ela e' estrutural:** o que esta' no dump e' **rodata e metadado**;
+a implementacao do OEMFS/hfat nao esta'. O padrao do proprio dump diz onde ela
+esta': `fs:/mif/%s.mif`, `fs:/mif/19917.mif`, e os simbolos exportados
+`OEMFS_Open` / `OEMFS_Read` sao a interface que o carregador de modulos procura.
+Ou seja: **o OEMFS e' um modulo `.mif` carregado do cartao SD em runtime**, e o
+`APPS` carrega so' o loader e o stub.
+
+**O que isso significa para o objetivo.** Fechar o H2/H3 *pelo lado do guest*
+exige duas coisas que **nao existem no repositorio**:
+
+1. o modulo `.mif` que exporta `OEMFS_Open` (provavelmente `19917.mif`), e
+2. uma imagem de cartao que o contenha.
+
+Sem os dois, nao ha como exercitar o hfat — e eu preferiria dizer isso a
+inventar um gate sobre rodata nao referenciada. Ja ha uma imagem hostil no
+host-side (o leitor FAT32/LFN e' completo e testado la), mas ela testa o
+**leitor**, nao o hfat do firmware.
 
 
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)

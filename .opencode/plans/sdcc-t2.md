@@ -548,3 +548,38 @@ de LFN exige seguir as estruturas do pool.
 
 **Estado honesto:** o caminho ate o setor esta' fechado; a montagem do filesystem
 em cima dele NAO esta' medida, e nenhum gate finge que esteja.
+
+
+## Atualizacao 10: o OEMFS/hfat NAO esta' nesta imagem (medido)
+
+Corrige a Atualizacao 9, onde eu escrevi que o codigo do filesystem "esta'
+compilado dentro da imagem". **Falso, e agora medido.**
+
+As 152 strings de OEMFS/hfat estao todas no dump, mas **nenhum codigo da imagem
+as referencia** — nem como ponteiro literal, nem como destino de `ldr [pc]`:
+
+    OEMFS_Open("%s",%d)      @ 0x10aefca8   ptr=0  ldr[pc]=0
+    OEMFS_Read(%d,%p,%d)     @ 0x10aeff64   ptr=0  ldr[pc]=0
+    OEMFS_NativePath(...)    @ 0x10aefc3c   ptr=0  ldr[pc]=0
+
+A tabela de asserts tambem tem **zero** referencias. O formato do registro e'
+`{msg, arquivo, 1, linha, 16}` (20 bytes), e ela decodifica com duas correcoes:
+
+- **O pool de LFN (`f_lfnint`) e' do `hfat_port_f.c`, nao do `hfat_lfn.c`** —
+  linhas 377..534. A logica de LFN esta' no `lfn`; a gestao dos pools, no `port`.
+  Eu tinha atribuido ao arquivo errado.
+- A tabela nao e' uma tabela de funcoes: e' metadado retido pelo linker, sem
+  consumidor.
+
+**Conclusao estrutural:** o dump carrega so' rodata e metadado. O proprio dump
+dice onde a implementacao esta': `fs:/mif/%s.mif`, `fs:/mif/19917.mif`, e
+`OEMFS_Open`/`OEMFS_Read` como simbolos exportados — o OEMFS e' um **modulo
+`.mif` carregado do cartao em runtime**, e o APPS carrega o loader/stub.
+
+**Bloqueio com requisito nomeado.** Fechar o H2/H3 pelo guest exige (1) o `.mif`
+que exporta `OEMFS_Open` e (2) uma imagem de cartao que o contenha. Nenhum dos
+dois existe no repositorio. Nao vou inventar um gate sobre rodata nao
+referenciada.
+
+O host-side ja tem o leitor FAT32/LFN completo e testado (imagem hostil de
+256 MiB, LFN de 200 chars) — mas isso testa o **leitor**, nao o hfat do firmware.
