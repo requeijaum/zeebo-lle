@@ -426,49 +426,58 @@ convencao minha. E a resposta longa (`0x018007ff` em `0x10ec7c34`) e' a
 mascara de **lock/drain**, aplicada com `tst` contra `[r5+0x28]`; eu a chamava
 de `kCmdPollMask`, que era nome errado.
 
-### FASE 3: a read entry EMITE o CMD17 — e um gate que eu nearly entreguei errado
+### FASE 3: FECHADA — a read entry do firmware le um setor e TERMINA
 
-O que esta' medido e' forte: **`FUN_10ec8dd2` emite CMDREG=0x1451**
-(GO|resp|DATA|CMD17), o bit de dados sai da tabela do encoder
-(`0x10ec7c6e`), o stub arma a fase de dados e o PIO read do firmware consome os
-128 dwords. Gate `sdcc-read3`, com o mutante `NO_DATA` (CMD8) reprovando.
+`FUN_10ec8dd2` emite **CMDREG=0x1451** (GO|resp|DATA|CMD17), o PIO read do
+proprio firmware consome os 128 dwords, os **512 bytes chegam byte-exatos** no
+buffer de destino, a chamada **volta ao sentinela em 6442 instrucoes** e devolve
+**0**. Tudo em gates, com 9 mutantes.
 
-**O payload byte-exato e' EVIDENCIA, e nao um gate — porque a leitura nao
-termina.** O que aconteceu, e que vale registrar inteiro:
+**O byte count: rastreado por hook de escrita, nao por aritmetica.** Eu tinha
+semeado tres valores em tres candidatos e nenhum servia. O que resolveu foi um
+hook `UC_HOOK_MEM_WRITE` na pilha, imprimindo **o PC de cada escrita**. As
+escritas de `0x10ec7d40` viraram ser o `push` dos 8 registradores:
 
-1. O byte count que `0x10ec7d40` devolve em `r6` (`0x10ec7de4`/`0x10ec7e12`)
-   alimenta o comprimento do PIO read. **Medido: ele vale `0x20020000`** — o
-   endereco do meu descritor, nao 512. O firmware pede `0x20010000` bytes.
-2. O stub tem 512; o bit 21 do STATUS deixa de subir; o poll em `0x10ec88c4` gira
-   ate o orcamento estourar (4.003.333 de 4.000.000).
-3. **Mesmo assim os 512 bytes corretos chegam no destino.** Entao um gate de
-   "byte-exato" ficaria VERDE sobre uma leitura parcial de meio gigabyte. E'
-   exatamente o que eu tinha escrito — e o gate que nearly entrou.
+```
+0x2ffff798 = 143e5010   r0 = sub-entrada
+0x2ffff79c = 00000000   r1
+0x2ffff7a0 = 20020000   r2   <-- o endereco do MEU descritor
+0x2ffff7a4 = 143e5008   r4
+0x2ffff7a8 = 143e5010   r5
+0x2ffff7ac = 00000002   r6
+0x2ffff7b0 = 20020000   r7
+0x2ffff7b4 = 10ec8e01   lr
+```
 
-Por isso payload, contagem de dwords, ausencia de overrun e fim da transferencia
-sao **impressos, nao cobrados**. Os gates da E3 sao so os dois que aguentam:
-o alcance do emissor (`sdcc-read2`, mutante `NO_COUNT`) e o CMD17 com fase de
-dados (`sdcc-read3`, mutante `NO_DATA`).
+Ou seja: o slot que `0x10ec7de4` le como `[sp+0x10]` e' o **r2 empilhado** — e o
+byte count e' `muls r6, contagem, r2`. **Nao ha "block size em local nao
+inicializado": o que existe e' o terceiro ARGUMENTO da funcao.** E a read entry o
+passa em `0x10ec8dfa: mov r2, r7`, com `r7 = [sp+0x48]` = o primeiro argumento de
+pilha. Entao:
 
-**O slot do byte count segue nao identificado.** Ja errei a aritmetica do frame
-DUAS vezes nesta fase — o `push {r0..r7,lr}` sao **9** palavras (`0x24`), e o `sp`
-que o hook ve e o de **ANTES** do push. Entao, em vez de calcular, semeio tres
-valores distintos (`512`, `0x5A5A0200`, `0x0BAD0200`) em tres candidatos, e o
-firmware nao usou nenhum dos tres. E' assim que deve ser: quando a aritmetica me
-falha duas vezes, o experimento substitui o calculo.
+- `st[0]` = **block size** (512), nao o descritor;
+- o **descritor** e' o `r1`, em registrador.
 
-**Como o poll nao dispara o detector de spin:** o back-edge do laco do PIO read
-vai para `0x10ec88c2`, e o detector compara o PC *anterior* — como os dois
-enderecos alternam, nenhum se repete 20000x seguidas, e so' o orcamento de
-instrucoes para a emulacao. Um detector de spin que nao ve um spin e' o mesmo
-erro de ja' ter quase LESS, so' do outro lado.
+Com isso o comprimento cai de `0x20010000` para **512** e a chamada termina.
+Antes disso o firmware pedia meio gigabyte, o orcamento estourava, e os 512
+bytes corretos chegavam assim mesmo — o gate de payload ficaria verde sobre uma
+leitura parcial. E' por isso que o gate de **comprimento** existe, e por isso o
+mutante `BAD_LEN` (o valor errado) tem de reprovar nele.
 
-**Uma correcao de metodo no processo:** eu acrescentei ao `FIFO-SWAP` a exigencia
-de reprovar em `sdcc-read3` com um `s.replace` **sem `assert`**, e ele nao aplicou.
-Quase commitei a frase "reprova em `probe-data` E em `sdcc-read3`" — a segunda
-parte era falsa. No repositorio, todo `s.replace` de texto institucional precisa
-de `assert`, porque uma ancora que nao bate falha em silencio e o commit passa a
-afirmar o que ninguem testou.
+**O detector de spin tinha o mesmo buraco que os gates.** Ele comparava o PC
+*anterior*, entao um laco cujo back-edge pula para o inicio do bloco — como o
+poll do PIO read, que alterna `0x10ec88c2` e `0x10ec88c4` — nunca repete o mesmo
+endereco 20000x seguidas, e so' o orcamento de instrucoes reclamava. Agora conta
+instrucoes **dentro de uma janela de 256 B**, o que separa "laco de duas
+instrucoes" de "codigo que so passa por ali". No mutante `STATUS_BUSY` ele
+reporta o poll exato:
+
+```
+[spin] 000010ec7c3a: 20000 instrucoes na janela 000010ec7c00..000010ec7d00
+```
+
+Um detector de spin que nao ve um spin e' o mesmo erro de quase ler, so' do outro
+lado: os dois deixam um laco sem nome passar por "comportamento normal".
 
 
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)

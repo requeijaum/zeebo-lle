@@ -441,3 +441,33 @@ um `s.replace` SEM `assert`, e ele nao aplicou. Quase commitei a frase "reprova 
 `probe-data` E em `sdcc-read3`", sendo que so' a primeira era verdade. Todo
 `s.replace` de texto institucional precisa de `assert`: uma ancora que nao bate
 falha em silencio e o commit passa a afirmar o que ninguem testou.
+
+
+## Atualizacao 6: FASE 3 FECHADA DE VERDADE
+
+A leitura **termina**: CMDREG=0x1451, 128 dwords, 512 bytes byte-exatos, retorno
+ao sentinela em 6442 instrucoes, `r0 = 0`. 9 mutantes.
+
+**O byte count era um ARGUMENTO, nao um local.** Semeei tres valores em tres
+candidatos e nenhum serviu; o que resolveu foi um hook `UC_HOOK_MEM_WRITE` na
+pilha imprimindo o PC de cada escrita. As escritas de `0x10ec7d40` eram o `push`
+dos 8 registradores — e `0x2ffff7a0 = r2 = 0x20020000`, o endereco do meu
+descritor. Logo `[sp+0x10]` dentro dela e' o **r2 empilhado**, e o byte count e'
+`muls r6, contagem, r2`. A read entry passa esse r2 em `0x10ec8dfa: mov r2, r7`,
+com `r7 = [sp+0x48]` = `st[0]`. Entao `st[0]` e' o **block size** e o descritor
+e' o `r1`.
+
+**Licao de metodo:** quando a aritmetica de frame falha duas vezes (o push de 9
+palavras = 0x24, e o `sp` do hook ser o de ANTES do push), a proxima ferramenta
+nao e' outra conta — e' um hook que mostra QUEM escreve.
+
+**Detector de spin corrigido:** ele comparava o PC anterior, entao um laco com
+back-edge para o inicio do bloco (o poll do PIO read alterna `0x10ec88c2` e
+`0x10ec88c4`) nunca disparava, e so' o orcamento reclamava. Agora conta
+instrucoes numa janela de 256 B, e no mutante `STATUS_BUSY` reporta o poll exato:
+`000010ec7c3a ... janela 000010ec7c00..000010ec7d00`.
+
+Mutante novo `BAD_LEN` (o block size errado): reprova no gate de comprimento.
+Exigencia do `FIFO-SWAP` em `sdcc-read3` restaurada — desta vez com `assert` no
+`s.replace`, depois que a versao sem `assert` aplicou nada e eu nearly commitei
+uma afirmacao falsa.

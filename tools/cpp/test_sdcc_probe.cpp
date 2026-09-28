@@ -173,8 +173,10 @@ constexpr uint32_t kSectorLen = 512;
 
 int g_red = 0;
 bool g_trace_pc = false;
-uint64_t g_last_pc = 0;
-uint32_t g_last_pc_repeat = 0;
+uint64_t g_spin_lo = 0;
+uint32_t g_spin_count = 0;
+constexpr uint64_t kSpinWin = 0x100;  // janela de 256 B: o laco inteiro cabe
+
 uint32_t g_spun_at = 0;
 
 // Histograma de entrada de funcao. Um `push {...,lr}` marca inicio de funcao, entao
@@ -473,6 +475,22 @@ void on_mem_write(uc_engine*, uc_mem_type, uint64_t addr, int size, int64_t valu
     }
 }
 
+// Dataflow do byte count: quem ESCREVE o valor no slot que 0x10ec7d40 le? Um
+// hook de escrita na pilha com o PC da instrucao. Sem isso eu preciso adivinhar
+// a aritmetica do frame — e ela ja me falhou duas vezes.
+bool on_stack_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t val,
+                    void*) {
+    if (!g_trace_stack) return true;
+    if (size != 4) return true;
+    const uint32_t a = static_cast<uint32_t>(addr);
+    if (a < 0x2FFFF780u || a > 0x2FFFF830u) return true;  // janela do frame
+    uint32_t pc = 0;
+    uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+    std::printf("        [wstack] pc=%08x escreveu %08x = %08x\n", pc, a,
+                static_cast<uint32_t>(val));
+    return true;
+}
+
 // Diagnostico: qual endereco faultou. O emulador so' diz "read unmapped", e
 // Several locais do probe ficam em janelas diferentes; sem o endereco, "nao
 // mapeado" e' um palpite.
@@ -665,17 +683,27 @@ void on_code(uc_engine* uc, uint64_t addr, size_t, void*) {
     }
     // Detector de spin: o mesmo PC repetido e' sempre um poll do driver, e o
     // endereco diz QUAL poll. Sem isso, "orcamento estourado" nao diz nada.
-    if (addr == g_last_pc) {
-        if (++g_last_pc_repeat == 20000u) {
-            std::printf("        [spin] %012llx repetiu 20000x sem sair do poll\n",
-                        (unsigned long long)addr);
+    //
+    // A JANELA e' o que fecha o buraco que um "mesmo PC" deixa: um laco cujo
+    // back-edge pula para o inicio do bloco (como o poll do PIO read, que
+    // alterna 0x10ec88c2 e 0x10ec88c4) nunca repete o MESMO address 20000x
+    // seguidas, e so' o orcamento de instrucoes reclamava. Contar instrucoes
+    // DENTRO da janela distingue "laco de 2 instrucoes" de "codigo que so
+    // passa por ali", que e' o caso comum.
+    if (addr - g_spin_lo < kSpinWin) {
+        ++g_spin_count;
+        if (g_spin_count == 20000u) {
+            std::printf("        [spin] %012llx: 20000 instrucoes na janela "
+                        "%012llx..%012llx sem sair do poll\n",
+                        (unsigned long long)addr, (unsigned long long)g_spin_lo,
+                        (unsigned long long)(g_spin_lo + kSpinWin));
             g_spun_at = static_cast<uint32_t>(addr & ~1ull);
             uc_emu_stop(uc);
             return;
         }
     } else {
-        g_last_pc = addr;
-        g_last_pc_repeat = 0;
+        g_spin_lo = addr & ~0xFFu;
+        g_spin_count = 0;
     }
     if (--g_insn_budget == 0) {
         std::printf("        [pc] ORCAMENTO ESGOTADO em %012llx\n",
@@ -830,6 +858,8 @@ RunResult call_fn_stack(uc_engine* uc, uint32_t fn, const uint32_t* regs, size_t
     g_reach_issue = 0;
     g_pio_calls = 0;
     g_pio_len = 0;
+    g_spin_lo = 0;
+    g_spin_count = 0;
     g_insn_budget = 4000000;
     const uc_err err = uc_emu_start(uc, fn | 1u, kSentinel, 0, 0);
     RunResult r;
@@ -1005,6 +1035,9 @@ int main(int argc, char** argv) {
     // --- hooks (begin/end sao ENDERECOS ABSOLUTOS, nao tamanho) --------------
     uc_hook h_w, h_r, h_c;
     uc_hook_add(uc, &h_w, UC_HOOK_MEM_WRITE, (void*)on_mem_write, nullptr, kSdccLo, kSdccHi);
+    uc_hook h_sw;
+    uc_hook_add(uc, &h_sw, UC_HOOK_MEM_WRITE, (void*)on_stack_write, nullptr, kStackLo,
+                kStackTop - kStackLo);
     uc_hook h_fault;
     uc_hook_add(uc, &h_fault, UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED |
                                UC_HOOK_MEM_FETCH_UNMAPPED,
@@ -1282,10 +1315,23 @@ int main(int argc, char** argv) {
 
         RunResult r{};
         uint32_t best_cmds = 0, best_reach = 0, best_insns = 0, best_len = 0;
-        for (int rot = 0; rot < 4; ++rot) {
+        uint32_t best_r0 = 0xFFFFFFFFu;
+        bool best_returned = false;
+        for (int rot = 0; rot < 3; ++rot) {
+            // st[0] = BLOCK SIZE, e nao o descritor. Rastreado por dataflow: o
+            // hook de escrita mostra que [sp+0x10] dentro de 0x10ec7d40 e' o
+            // r2 EMPILHADO, e o byte count e' `muls r6, contagem, r2`. A read
+            // entry passa r7 (= [sp+0x48] = st[0]) em r2 (0x10ec8dfa: mov r2,r7).
+            // Eu punha ai o endereco do descritor, e o firmware multiplicava
+            // 1 setor x 0x20020000 bytes. O descritor e' o r1, em registrador.
             uint32_t st[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            st[rot & 3] = kDescBlock;
-            st[3] = kDestBuf;
+#ifdef ZEEBO_SDCC_PROBE_MUTANT_BAD_LEN
+            st[0] = kDescBlock;  // MUTANTE: o block size errado (o valor que eu
+                                 // usava antes de rastrear o r2 empilhado)
+#else
+            st[0] = kSectorLen;  // o block size, em r2 via 0x10ec8dfa
+#endif
+            st[1 + rot] = kDescBlock;    // o resto: onde o descritor e' lido?
             g_card = Card{};
             g_card.sector = expected;
 #ifdef ZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP
@@ -1298,6 +1344,7 @@ int main(int argc, char** argv) {
             g_cmd_log.clear();
             g_trace_cmds = true;
             g_cur_rot = rot;
+            g_trace_stack = (rot == 0);
             r = call_fn_stack(uc, kFunReadEntry, regs, 4, st, 8);
             g_trace_cmds = false;
             std::printf("        [E3] rot=%d: %" PRIu64 " instr, r0=%u, pc=%08x, "
@@ -1311,6 +1358,8 @@ int main(int argc, char** argv) {
                 best_reach = std::max(best_reach, g_reach_issue);
                 best_insns = std::max(best_insns, static_cast<uint32_t>(r.insns));
                 best_len = g_pio_len;
+                best_r0 = g_ret0;
+                best_returned = r.returned;
                 break;
             }
         }
@@ -1346,34 +1395,43 @@ int main(int argc, char** argv) {
                         got[i], expected[i]);
         }
 
-        // O QUE AINDA NAO FECHA, e porque estes quatro checks NAO sao gates.
+        // GATES DE PAYLOAD — agora que a transferencia TERMINA.
         //
-        // O byte count que 0x10ec7d40 devolve em r6 (0x10ec7de4/0x10ec7e12)
-        // alimenta o comprimento do PIO read. Medido: ele vale 0x20020000 — o
-        // endereco do MEU descritor, nao 512. O firmware pede 0x20010000 bytes,
-        // o stub tem 512, o bit 21 do STATUS deixa de subir, o poll em
-        // 0x10ec88c4 gira ate o orcamento estourar — e mesmo assim os 512 bytes
-        // corretos chegam no destino.
-        //
-        // Ou seja: o payload exato acima e' EVIDENCIA, nao prova. E' o primeiro
-        // 512 bytes de uma leitura parcial de 0x20010000 bytes. Um gate aqui
-        // seria o que acabei de cometer: verde sobre uma leitura que nao
-        // terminou. Por isso payload/FIFO/termino sao impressos, nao cobrados.
-        //
-        // Ja errei a aritmetica do frame DUAS vezes nesta sessao (o push de 9
-        // palavras = 0x24, e o sp do hook ser o de ANTES do push), entao em vez
-        // de calcular o slot eu semeio tres valores distintos em tres
-        // candidatos — e o firmware nao usou nenhum dos tres. O slot do byte
-        // count segue nao identificado.
-        std::printf("        [E3] byte count: PIO chamado com %u bytes (esperado %u)"
-                    " — %s\n", best_len, kSectorLen,
-                    best_len == kSectorLen ? "ok" : "AINDA ERRADO");
-        std::printf("        [E3] instrucoes: %u (orcamento 4000000) — %s\n", best_insns,
-                    best_insns < 1000000u ? "terminou" : "ESTOUROU: leitura parcial");
-        std::printf("        [E3] payload: %u dwords, data_armed=%d, overrun=%d, "
-                    "byte-exato=%s — EVIDENCIA, nao gate (leitura parcial)\n",
-                    g_card.fifo_dwords, g_card.data_armed ? 1 : 0,
-                    g_card.fifo_overrun ? 1 : 0, payload_exact ? "sim" : "nao");
+        // Eles foram deliberately impressos, e nao cobrados, enquanto o byte
+        // count valia 0x20020000: o firmware pedia 0x20010000 bytes, o orcamento
+        // estourava, e mesmo assim os 512 bytes corretos chegavam — ou seja, um
+        // gate aqui ficaria VERDE sobre uma leitura parcial de meio gigabyte. Com
+        // o comprimento certo (512, rastreado por dataflow ate o r2 empilhado) e
+        // a chamada terminando no sentinela, eles passam a ser gates de verdade.
+        ck(g_card.data_armed, "sdcc-read3", "o stub armou a fase de dados ao ver o bit DATA");
+        ck(g_card.fifo_dwords == kSectorLen / 4, "sdcc-read3",
+           "o PIO read consumiu %u dwords do FIFO (esperado %u)", g_card.fifo_dwords,
+           kSectorLen / 4);
+        ck(!g_card.fifo_overrun, "sdcc-read3", "o FIFO nunca passou do fim do setor");
+        ck(payload_exact, "sdcc-read3",
+           "os 512 bytes do setor chegaram byte-exatos no buffer de destino pela "
+           "read entry do firmware");
+        // O comprimento: e' o que separa "leu 512" de "leu meio gigabyte e parou".
+        // O mutante BAD_LEN volta ao valor errado e tem de reprovar aqui.
+        ck(best_len == kSectorLen, "sdcc-read3",
+           "o PIO read foi chamado com %u bytes (esperado %u)", best_len, kSectorLen);
+        // E o termino: sem este, um gate de payload passaria com a leitura
+        // truncada pelo orcamento.
+        ck(best_returned, "sdcc-read3",
+           "a read entry TERMINOU (voltou ao sentinela) em %" PRIu64 " instrucoes",
+           best_insns);
+        ck(best_insns < 1000000u, "sdcc-read3",
+           "a transferencia terminou sem estourar o orcamento (%" PRIu64 " instr)",
+           best_insns);
+        // E o codigo de retorno da read entry, que e' o veredito do driver.
+        ck(best_r0 == 0, "sdcc-read3",
+           "a read entry devolveu 0 (leitura ok), nao %u", best_r0);
+        if (!payload_exact) {
+            size_t i = 0;
+            while (i < kSectorLen && got[i] == expected[i]) ++i;
+            std::printf("        [E3] payload diverge em %zu: got=%02x want=%02x\n", i,
+                        got[i], expected[i]);
+        }
     }
 
     uc_close(uc);

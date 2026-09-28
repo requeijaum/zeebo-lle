@@ -1099,7 +1099,21 @@ test-sdcc-probe: test_sdcc_probe
 	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-read3'; then \
 	  echo "FAIL: mutante NO-DATA nao reprovou em sdcc-read3"; printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante NO-DATA fica vermelho em sdcc-read3 (CMD8 nao tem fase de dados)"
-	@# Controle mutacional 8: o FIFO entrega os bytes trocados em pares — a
+	@# Controle mutacional 8: o block size errado. st[0] e' o r2 empilhado que
+	@# 0x10ec7d40 multiplica pela contagem, e o PIO read recebe esse total. Com o
+	@# valor errado (o endereco do descritor, como eu usava antes de rastrear o
+	@# r2), o firmware pede 0x20010000 bytes e o orcamento estoura. O gate de
+	@# comprimento tem de reprovar — sem ele, um gate de payload passaria sobre
+	@# uma leitura parcial de meio gigabyte.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_BAD_LEN=1 -o test_sdcc_probe_mutant \
+	  test_sdcc_probe.cpp -lunicorn
+	@out=$$(./test_sdcc_probe_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcc_probe_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante BAD-LEN passou (o comprimento e' vacuo)"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-read3'; then \
+	  echo "FAIL: mutante BAD-LEN nao reprovou em sdcc-read3"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante BAD-LEN fica vermelho em sdcc-read3 (comprimento errado)"
+	@# Controle mutacional 9: o FIFO entrega os bytes trocados em pares — a
 	@# comparacao byte-a-byte tem que pegar, senao ela e' vacua.
 	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP=1 -o test_sdcc_probe_mutant \
 	  test_sdcc_probe.cpp -lunicorn
@@ -1109,7 +1123,10 @@ test-sdcc-probe: test_sdcc_probe
 	if ! printf '%s\n' "$$out" | grep -q 'RED:probe-data'; then \
 	  echo "FAIL: mutante FIFO-SWAP falhou mas nao por probe-data"; \
 	  printf '%s\n' "$$out"; exit 1; fi; \
-	echo "OK: mutante FIFO-SWAP fica vermelho em probe-data (bytes conferidos no E1)"
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-read3'; then \
+	  echo "FAIL: mutante FIFO-SWAP nao reprovou no payload da read entry"; \
+	  printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante FIFO-SWAP fica vermelho em probe-data E sdcc-read3 (bytes conferidos nos dois caminhos)"
 
 # Tier B: imagem hostil real (256 MiB, MBR+FAT32, LFN de 200 chars).
 # Sem ela -> exit 77 (SKIP); o agregado nunca a converte em PASS.
