@@ -495,3 +495,30 @@ spec) e monta `resp_type = 4`, o que faz o encoder por o bit de 136 bits.
 mas `sdcc_start` faz CMD7 direto — o que sugere RCA fixo (o `0x00001234` do
 stub). Isso e' inferencia a partir de um stub, entao ainda nao e' afirmacao: falta
 achar a funcao que emite CMD2/CMD3 e ve-la rodar.
+
+
+## Atualizacao 8: CMD2 + CMD3 — identificacao completa
+
+`0x10ec847e` = SEND_OP_COND (CMD2, `[4]=2`, `resp_type=4`) + SEND_REL_ADDR
+(`0x10ec7d00`, `[4]=3`, `resp_type=2`). Medido: `CMDREG=0x4c2` e `0x443`, `r0=0` em
+7424 instrucoes. Gate `sdcc-opcond`, mutante `NO_LONG_RSP`. **11 mutantes.**
+
+**Duas correcoes minhas:**
+- O CMD3 com `resp_type=2` devolve **2** (o comprimento de R2), nao a RCA:
+  `0x10ec7d28` salta por cima do `lsrs r4,r0,#0x10`. Meu gate de "o driver guarda
+  a RCA em ptr+4" era uma expectativa falsa.
+- O stub devolvia a RCA nos bits **baixos** de R2; para resposta de 6 bytes o
+  firmware le `RSP0 >> 16`, entao vai nos **altos**. O driver lia RCA = 0.
+
+**E o gate do CID e' independente de layout, de proposito.** Eu nao sei em que
+ordem o driver grava o CID, e descobrir seria chute. O que e' afirmavel sem
+chute: se o CID servido mudar, o estado gravado tem de mudar. Entao rodo
+`0x10ec847e` duas vezes com CIDs diferentes e exijo que o estado mude — medido, 8
+bytes, o primeiro em `+0x5c`. O check "RSP0 lido == cid[0]" foi REMOVIDO: numa
+resposta de 136 bits a ordem de leitura que o firmware usa nao e' a que o meu
+hook representa.
+
+O padrao se repete: sempre que eu nao sabia a disposicao de um dado, eu chutei e
+fiz um gate falso. Aqui, em vez de chutar, o gate mede **dependencia** — o que o
+driver faz depende do que o cartao devolve. E' a forma correta de fechar um
+contrato cujo layout interno eu ainda nao conheco.

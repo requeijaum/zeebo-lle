@@ -1125,7 +1125,21 @@ test-sdcc-probe: test_sdcc_probe
 	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-csd'; then \
 	  echo "FAIL: mutante CSD-STATE nao reprovou em sdcc-csd"; printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante CSD-STATE fica vermelho em sdcc-csd (CMD9 exige estado 3)"
-	@# Controle mutacional 10: o FIFO entrega os bytes trocados em pares — a
+	@# Controle mutacional 10: o driver pede resposta de 136 bits (o bit 0x80 no
+	@# CMDREG) e o stub finge que nao viu, obrigando-o a ler RSP0 = 0. E' o
+	@# negativo do que faz o stub servir CID/CSD, e tem de reprovar nos DOIS
+	@# gates que dependem disso: o do CSD e o do CID.
+	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_NO_LONG_RSP=1 -o test_sdcc_probe_mutant \
+	  test_sdcc_probe.cpp -lunicorn
+	@out=$$(./test_sdcc_probe_mutant 2>&1); rc=$$?; \
+	rm -f test_sdcc_probe_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante NO-LONG-RSP passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-csd'; then \
+	  echo "FAIL: mutante NO-LONG-RSP nao reprovou em sdcc-csd"; printf '%s\n' "$$out"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:sdcc-opcond'; then \
+	  echo "FAIL: mutante NO-LONG-RSP nao reprovou em sdcc-opcond"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante NO-LONG-RSP fica vermelho em sdcc-csd E sdcc-opcond"
+	@# Controle mutacional 11: o FIFO entrega os bytes trocados em pares — a
 	@# comparacao byte-a-byte tem que pegar, senao ela e' vacua.
 	@$(CXX) $(CXXFLAGS) -DZEEBO_SDCC_PROBE_MUTANT_FIFO_SWAP=1 -o test_sdcc_probe_mutant \
 	  test_sdcc_probe.cpp -lunicorn

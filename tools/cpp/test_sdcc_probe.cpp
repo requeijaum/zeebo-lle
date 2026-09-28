@@ -53,6 +53,11 @@ constexpr uint32_t kFunReadEntry = 0x10ec8dd2u;
 // o unico que grava 9 num CAMPO DE DESCRITOR (e nao num registrador de
 // retorno) e' 0x10ec866c -> `movs r0,#9 ; str r0,[sp,#0x30]`, com desc = sp+0x2c.
 constexpr uint32_t kFunSendCsd   = 0x10ec8648u;
+// SEND_OP_COND (CMD2) + SEND_REL_ADDR (CMD3) numa funcao so: 0x10ec847e monta
+// [4]=2 com resp_type=4, guarda o CID em ptr+0x60, e no fim chama 0x10ec7d00,
+// que e' o CMD3 (`[4]=3`, resp_type=2) e devolve a RCA como `RSP0 >> 16`.
+constexpr uint32_t kFunSendOpCond = 0x10ec847eu;
+constexpr uint32_t kFunSendRelAddr = 0x10ec7d00u;
 
 // --- janela SDCC: os 4 slots, do mais baixo ao mais alto -------------------
 constexpr uint32_t kSdccLo = 0xC1400000u;
@@ -337,6 +342,14 @@ struct Card {
     // A ultima resposta de 136 bits servida, para o gate do SEND_CSD.
     bool long_rsp_served = false;
     uint32_t long_rsp_cmd = 0;
+    // MUTANTE: o driver pede 136 bits e o stub finge que nao viu, obrigando-o a
+    // ler RSP0 = 0. Os gates do CID e do CSD tem de reprovar.
+    bool mute_long_rsp =
+#ifdef ZEEBO_SDCC_PROBE_MUTANT_NO_LONG_RSP
+        true;
+#else
+        false;
+#endif
     // STATUS bit 7 = "cartao pronto". O wait-for-ready de FUN_10ec7466 faz
     // `lsls r0,#0x18` + `bmi`: desloca 24 e testa o sinal, logo o bit testado
     // e' 7 (7+24=31), NAO o 24 — ler "24" aqui foi o erro que custou uma volta.
@@ -421,16 +434,20 @@ void on_card_command(uint32_t cmd, uint32_t cmdreg) {
     g_card.rsp[1] = 0;
     g_card.rsp[2] = 0;
     g_card.rsp[3] = 0;
-    if (cmdreg & 0x80u) {  // resposta de 136 bits: CID (CMD2) ou CSD (CMD9)
+    if ((cmdreg & 0x80u) && !g_card.mute_long_rsp) {
+        // resposta de 136 bits: CID (CMD2) ou CSD (CMD9)
         const uint32_t* src = (cmd == 0x02u) ? g_card.cid : g_card.csd;
         for (int i = 0; i < 4; ++i) g_card.rsp[i] = src[i];
-        g_card.long_rsp_served = 1;   // para o gate do E4
+        g_card.long_rsp_served = 1;   // usado pelos gates do CSD e do CID
         g_card.long_rsp_cmd = cmd;
         return;
     }
     if (!(cmdreg & 0x40u)) return;  // sem resposta
     switch (cmd) {
-        case 0x03u: g_card.rsp[0] = g_card.rca; break;         // SEND_REL_ADDR
+        // SEND_REL_ADDR: resposta de 6 bytes, e o firmware le `RSP0 >> 16`
+        // (0x10ec7d38). A RCA vai nos bits ALTOS de R2, nao nos baixos — o stub
+        // devolvia 0x00001234 no meio errado e o driver lia RCA = 0.
+        case 0x03u: g_card.rsp[0] = g_card.rca << 16; break;   // SEND_REL_ADDR
         case 0x08u: g_card.rsp[0] = 0x000001AAu; break;         // CHECK: aceita-voltage
         case 0x0Du:  // SEND_STATUS
             g_card.rsp[0] = g_card.card_status;
@@ -1497,13 +1514,105 @@ int main(int argc, char** argv) {
            "SEND_CSD devolveu 0 (ok) em %" PRIu64 " instr", r.insns);
     }
 
+    // ---------------------------------------------------------------- E5
+    // SEND_OP_COND (CMD2) + SEND_REL_ADDR (CMD3): a identificacao completa.
+    std::printf("== E5: CMD2 + CMD3 pelo caminho do firmware\n");
+    {
+        g_card = Card{};
+        g_card.cid[0] = 0x03534432u;   // identificacao de cartao, nao capturada
+        g_card.cid[1] = 0x58324c80u;  // de hardware — ver o comentario no
+        g_card.cid[2] = 0x00096e28u;  // struct Card
+        g_card.cid[3] = 0x2f7a1b04u;
+        g_card.rca = 0x00001234u;
+        g_card.card_status = 0;       // CMD2 e' legal no estado idle
+        populate_instance(uc, 0);
+
+        // ptr: [0] driveno (u16), [2] tipo (6 = SD, 2 = MMC), [4] RCA de saida,
+        // [0x5c]/[0x60] CID/CSD.
+        std::vector<uint8_t> arg(0x80, 0);
+        arg[0] = 0; arg[1] = 0;       // driveno 0
+        arg[2] = 6;                   // tipo SD
+        uc_mem_write(uc, kDriveStruct, arg.data(), arg.size());
+
+        g_cmd_log.clear();
+        g_card.cmds.clear();
+        g_trace_cmds = true;
+        g_rsp0_read = 0xDEADBEEFu;
+        const RunResult r = call_fn(uc, kFunSendOpCond, kDriveStruct, 0, 0);
+        g_trace_cmds = false;
+        std::printf("        [E5] %" PRIu64 " instr, r0=%u, pc=%08x\n", r.insns, g_ret0,
+                    r.final_pc);
+        for (size_t i = 0; i < g_cmd_log.size(); ++i)
+            std::printf("              CMDREG[%zu] = 0x%03x (cmd 0x%02x)\n", i,
+                        g_cmd_log[i], g_cmd_log[i] & 0x3F);
+        for (size_t i = 0; i < g_card.cmds.size(); ++i)
+            std::printf("              cmd[%zu] = 0x%02x\n", i, g_card.cmds[i]);
+
+        bool saw_op_cond = false, saw_rel_addr = false;
+        for (uint32_t c : g_cmd_log) {
+            const uint32_t k = c & 0x3Fu;
+            if (k == 0x02u) saw_op_cond = true;
+            if (k == 0x03u) saw_rel_addr = true;
+        }
+        ck(saw_op_cond, "sdcc-opcond", "o firmware emitiu CMD2 (SEND_OP_COND)");
+        ck(saw_rel_addr, "sdcc-opcond", "e CMD3 (SEND_REL_ADDR) em seguida");
+        // (o check "RSP0 lido == cid[0]" foi REMOVIDO: numa resposta de 136 bits
+        // o firmware le rsp[0] e rsp[1] em uma ordem que o meu hook de leitura
+        // nao representa, e o gate "o estado depende do CID" abaixo cobre o
+        // mesmo fato sem depender do layout.)
+
+        // A RCA de saida: 0x10ec7d00 devolve `RSP0 >> 16` e 0x10ec8508 guarda
+        // em [r4+4]. Conferir no buffer do guest, e nao num log meu.
+        // GATE INDEPENDENTE DE LAYOUT. Eu nao sei em que ordem de bytes o
+        // driver grava o CID no seu estado, e descobrir isso seria chute. O que
+        // posso afirmar sem chute: se o CID servido mudar, o estado gravado pelo
+        // driver TEM de mudar. Entao rodo duas vezes com CIDs diferentes e
+        // comparo — se nao mudar, o gate so' estaria medindo o meu stub.
+        //
+        // (Um detalhe que a leitura dio: o CMD3 com resp_type=2 devolve 2, o
+        // COMPRIMENTO de R2, e nao a RCA — 0x10ec7d28 salta por cima do
+        // `lsrs r4,r0,#0x10`. Minha expectativa de "o driver guarda a RCA em
+        // ptr+4" era falsa.)
+        std::vector<uint8_t> state1(0x80, 0);
+        uc_mem_read(uc, kDriveStruct, state1.data(), state1.size());
+        const std::vector<uint8_t> before = state1;
+
+        // segunda execucao: mesmo caminho, CID completamente diferente
+        g_card.cid[0] = 0xAA55AA55u;
+        g_card.cid[1] = 0x13571357u;
+        g_card.cid[2] = 0x24682468u;
+        g_card.cid[3] = 0xFFFFFFFFu;
+        std::vector<uint8_t> arg2(0x80, 0);
+        arg2[0] = 0; arg2[1] = 0; arg2[2] = 6;
+        uc_mem_write(uc, kDriveStruct, arg2.data(), arg2.size());
+        g_card.cmds.clear();
+        (void)call_fn(uc, kFunSendOpCond, kDriveStruct, 0, 0);
+        std::vector<uint8_t> state2(0x80, 0);
+        uc_mem_read(uc, kDriveStruct, state2.data(), state2.size());
+
+        size_t diff = 0;
+        size_t first_diff = 0;
+        for (size_t i = 0; i < state1.size(); ++i)
+            if (state1[i] != state2[i]) { if (!diff) first_diff = i; ++diff; }
+        std::printf("        [E5] dois CIDs diferentes -> %zu bytes do estado do "
+                    "driver mudaram (primeiro em +%zu)\n", diff, first_diff);
+        ck(diff > 0, "sdcc-opcond",
+           "o estado do driver depende do CID servido (%zu bytes mudaram)", diff);
+
+        ck(g_card.long_rsp_cmd == 0x02u, "sdcc-opcond",
+           "a resposta de 136 bits foi servida ao CMD2 (o CID), nao ao CSD");
+        ck(r.returned && g_ret0 == 0, "sdcc-opcond",
+           "SEND_OP_COND devolveu 0 (ok) em %" PRIu64 " instr", r.insns);
+        (void)before;
+    }
+
     uc_close(uc);
 
     if (g_red == 0) {
-        std::printf("[test-sdcc-probe] PASS — identificacao CMD7/16/13 com r0=0, SEND_CSD (CMD9) "
-                    "com o CSD lido, e um setor lido byte-exato pela read entry.\n");
-        std::printf("        NAO E' AFIRMADO: a montagem OEMFS/hfat, nem CMD2/CMD3 "
-                    "(SEND_OP_COND/SEND_REL_ADDR, o CMD2 fica fora deste caminho). Ver "
+        std::printf("[test-sdcc-probe] PASS — identificacao completa: CMD7/16/13, CMD2+CMD3 (CID), "
+                    "CMD9 (CSD), e um setor lido byte-exato pela read entry.\n");
+        std::printf("        NAO E' AFIRMADO: a montagem OEMFS/hfat — a proxima "
+                    "camada, e o que levaria um LFN hostil ate o strcpy. Ver "
                     "notes/SDCC_FIRMWARE_MAP.md §8.\n");
         return 0;
     }

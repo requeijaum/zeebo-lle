@@ -512,6 +512,44 @@ estado de transferencia (RCA fixo, como o `0x00001234` do stub). Isso e' uma
 inferencia a partir de um stub, entao ainda nao e' afirmacao: falta achar a
 funcao que emite CMD2/CMD3 e ve-la rodar.
 
+### CMD2 + CMD3: a identificacao que faltava, e um gate sem layout
+
+`FUN_10ec847e` e' a identificacao completa: monta `[4] = 2` com `resp_type = 4`
+(**SEND_OP_COND**), emite, guarda o CID no proprio estado, e no fim chama
+`0x10ec7d00`, que e' **SEND_REL_ADDR** (`[4] = 3`, `resp_type = 2`). Medido:
+
+```
+CMDREG[0] = 0x4c2 (cmd 0x02)   GO | 136 bits | resp | CMD2
+CMDREG[1] = 0x443 (cmd 0x03)   GO | resp | CMD3
+r0 = 0 em 7424 instrucoes
+```
+
+**Duas coisas minhas que estavam erradas aqui:**
+
+1. **A RCA nao e' o que o CMD3 devolve.** No caminho `resp_type = 2`,
+   `0x10ec7d28` faz `b` **incondicional** para `0x10ec7d3a`, pulando o
+   `lsrs r4, r0, #0x10`. A funcao devolve **2** — o comprimento de R2 em bytes —
+   e nao a RCA. Eu tinha bancado um gate de "o driver guarda a RCA em ptr+4".
+2. **O stub devolvia a RCA no meio errado de R2.** Para uma resposta de 6 bytes o
+   firmware le `RSP0 >> 16` (`0x10ec7d38`), entao a RCA vai nos **bits altos**;
+   o stub punha `0x00001234` nos baixos e o driver lia RCA = 0.
+
+**E o gate do CID e' independente de layout, de proposito.** Eu nao sei em que
+ordem de bytes o driver grava o CID no estado dele — e descobrir isso seria
+chute. O que posso afirmar sem chute: se o CID servido mudar, o estado gravado
+pelo driver tem de mudar. Entao o gate roda `0x10ec847e` **duas vezes**, com CIDs
+completamente diferentes, e exige que o estado do driver mude. Medido: **8 bytes
+mudam, o primeiro em `+0x5c`**. Se o gate passasse com o stub mudando e o driver
+nao, ele estaria medindo o meu stub — que e' o defeito dos gates anteriores.
+
+O check "RSP0 lido == cid[0]" foi **removido**: numa resposta de 136 bits o
+firmware le `rsp[0]` e `rsp[1]` numa ordem que o meu hook de leitura nao
+representa, e o gate de dependencia cobre o mesmo fato sem depender do layout.
+
+Gate `sdcc-opcond` + mutante `NO_LONG_RSP` (o driver pede 136 bits e o stub finge
+que nao viu): reprova em `sdcc-csd` **e** `sdcc-opcond`. **11 mutantes no probe.**
+
+
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
 
 O travamento **nao** era a T2, e a premissa estava errada. Tres correcoes:
