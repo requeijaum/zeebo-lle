@@ -550,69 +550,73 @@ Gate `sdcc-opcond` + mutante `NO_LONG_RSP` (o driver pede 136 bits e o stub fing
 que nao viu): reprova em `sdcc-csd` **e** `sdcc-opcond`. **11 mutantes no probe.**
 
 
-### A CAMADA DE FILESYSTEM: nao esta' nesta imagem (medido, e corrige o que eu escrevi)
+### A CAMADA DE FILESYSTEM: o que e' um `.mif`, e onde o OEMFS esta' (medido)
 
 Eu escrevi antes que o OEMFS/hfat "esta' compilado dentro da imagem". **Medi, e e'
-falso.** As strings estao todas la (152 nomes com `OEMFS`/`hfat`), mas **nenhum
-codigo da imagem as referencia**.
-
-O teste foi direto, depois de eu mapear os segmentos de verdade (minhas varreduras
-anteriores falhavam porque so' cobriam o segmento 11):
+falso.** As 152 strings estao no dump, mas **nenhum codigo da imagem as
+referencia** — nem como ponteiro literal, nem como destino de `ldr [pc]`:
 
 ```
-OEMFS_Open("%s",%d)                  @ 0x10aefca8   ptr-literais=0   ldr[pc]=0
-OEMFS_Read(%d,%p,%d)                 @ 0x10aeff64   ptr-literais=0   ldr[pc]=0
-OEMFS_NativePath("%s")=>"%s"         @ 0x10aefc3c   ptr-literais=0   ldr[pc]=0
-Invalid drive letter used for hfat mount @ 0x108c2257  ptr=1  ldr[pc]=0
+OEMFS_Open("%s",%d)          @ 0x10aefca8   ptr-literais=0   ldr[pc]=0
+OEMFS_Read(%d,%p,%d)         @ 0x10aeff64   ptr-literais=0   ldr[pc]=0
+OEMFS_NativePath("%s")=>"%s" @ 0x10aefc3c   ptr-literais=0   ldr[pc]=0
 ```
 
-**Zero** referencias, tanto como ponteiro literal em qualquer lugar do arquivo
-quanto como destino de um `ldr rX,[pc,#imm]`. As duas strings do hfat que tem uma
-referencia apontam para um registro de 2 entradas `{msg, arquivo}` em
-`0x10e657a8` — e **esse registro tambem nao tem nenhuma referencia**.
-
-A mesma coisa vale para a tabela de asserts. O formato do registro e'
-`{msg, arquivo, 1, linha, 16}`, 20 bytes, e a tabela decodifica assim:
+A tabela de asserts tambem tem **zero** referencias. Formato do registro
+`{msg, arquivo, 1, linha, 16}`, 20 bytes:
 
 ```
-'Some called _towchar'          hfat_lfn.c      linha 222
-'Someone called _fromwchar'     hfat_lfn.c      linha 2158
-'Global find2 Buffer in use'    hfat_lfn.c      linha 2240
-'Global find2 Buffer in use'    hfat_lfn.c      linha 350
-'Out of hfat Path buffers'      hfat_port_f.c   linha 377
-'Attempt to free bad hfat path buffer'  hfat_port_f.c  linha 419
-'Out of hfat f_name buffers'    hfat_port_f.c   linha 446
-'Attempt to free bad hfat f_name buffer' hfat_port_f.c  linha 488
-'Out of hfat f_lfnint buffers'  hfat_port_f.c   linha 515
-'Attempt to free bad hfat f_lfnint buffer' hfat_port_f.c  linha 534
+'Some called _towchar'        hfat_lfn.c     linha 222
+'Someone called _fromwchar'   hfat_lfn.c     linha 2158
+'Global find2 Buffer in use'  hfat_lfn.c     linha 2240
+'Out of hfat Path buffers'    hfat_port_f.c  linha 377
+'Out of hfat f_name buffers'  hfat_port_f.c  linha 446
+'Out of hfat f_lfnint buffers'  hfat_port_f.c  linha 515
+'Attempt to free bad hfat f_lfnint buffer'  hfat_port_f.c  linha 534
 ```
 
-Dois fatos que isso corrige:
+Duas correcoes: **o pool de LFN e' do `hfat_port_f.c`**, nao do `hfat_lfn.c` (a
+logica de LFN esta' no `lfn`; a gestao dos pools, no `port`); e a tabela de asserts
+nao e' tabela de funcoes, e' metadado sem consumidor.
 
-1. **O pool de LFN nao e' do `hfat_lfn.c`** — e' do `hfat_port_f.c` (linhas
-   377..534). A logica de LFN esta' no `lfn`; a gestao dos pools esta' no `port`.
-   Eu tinha atribuido as mensagens de pool ao arquivo errado.
-2. **A tabela de asserts nao tem referencia nenhuma** — zero. E' metadado
-   retido pelo linker, nao uma tabela de funcoes. Eu tinha falado que ela "nao
-   localiza o codigo"; a medicao mostra que ela nao e' *nem consumida*.
+**O que e' um `.mif`.** Decodificado: e' o **descritor/manifesto de um modulo
+BREW**, nao codigo. Estrutura (little-endian):
 
-**Conclusao, e ela e' estrutural:** o que esta' no dump e' **rodata e metadado**;
-a implementacao do OEMFS/hfat nao esta'. O padrao do proprio dump diz onde ela
-esta': `fs:/mif/%s.mif`, `fs:/mif/19917.mif`, e os simbolos exportados
-`OEMFS_Open` / `OEMFS_Read` sao a interface que o carregador de modulos procura.
-Ou seja: **o OEMFS e' um modulo `.mif` carregado do cartao SD em runtime**, e o
-`APPS` carrega so' o loader e o stub.
+```
+0000  11 00 01 00 01 00 03 00   magic / versoes / n-secoes
+0008  20 00 00 00 18 00 00 00   tabela de offsets (0x18, 0x38, 0x54, 0x90)
+...
+0054  ff fe  48 00 69 00 ...   strings em UTF-16LE
+      "HI Corporation" / "2004, HI Corporation" / "3.0.0. 0. "
+00a4  02 10 00 00              timestamp
+00d4  c3 92 02 01              tamanho/CRC
+```
 
-**O que isso significa para o objetivo.** Fechar o H2/H3 *pelo lado do guest*
-exige duas coisas que **nao existem no repositorio**:
+O `276121.mif` traz "Nefs" / "Need For Speed Carbon". Entao
+`fs:/mif/19917.mif` e' o **descritor** do modulo 19917; o conteudo vem separado.
+Ha duas variantes: uma com header estruturado e outra opaca (alta entropia, nao
+descomprime com zlib).
 
-1. o modulo `.mif` que exporta `OEMFS_Open` (provavelmente `19917.mif`), e
-2. uma imagem de cartao que o contenha.
+**Onde as coisas estao, de fato:**
 
-Sem os dois, nao ha como exercitar o hfat — e eu preferiria dizer isso a
-inventar um gate sobre rodata nao referenciada. Ja ha uma imagem hostil no
-host-side (o leitor FAT32/LFN e' completo e testado la), mas ela testa o
-**leitor**, nao o hfat do firmware.
+- `fs:/mif/*.mif` = modulos BREW, no **cartao SD**. Na extracao ha **65 `.mif`** e
+  71 diretorios em `mod/`, que sao o **conteudo extraido** dos modulos — jogos
+  (Kingdom Hearts, Quake 2, Doom, Need for Speed). Nenhum e' o filesystem, e
+  **nao existe `19917.mif`**.
+- O `/mif` do **EFS2** (filesystem interno do celular) e' outra coisa: contem
+  `flixfile.dat` e `sdautocopy.log`. Nao sao modulos.
+- `card0..card3` na extracao estao **vazios** — os slots de cartao.
+
+**Refinamento do por que as strings estao no APPS sem ninguem as referenciar.**
+Se as strings estao no rodata do APPS e nada no APPS as usa, a explicacao coerente
+e' que quem as referencia esta **fora** do APPS: um modulo `.mif` que linka contra
+simbolos exportados pelo APPS. E' exatamente o modelo de `fs:/mif/` +
+`OEMFS_Open` como simbolo exportado. Entao o padrao das strings no APPS e'
+**prova a existencia do modulo**, e nao a sua implementacao.
+
+**A NAND tambem nao tem.** Contando ocorrencias de `f_lfnint`: `1.1.2.bin` = 3,
+`1.1.2_spare.bin` = 3, `1.1.2_APPS.bin` = 3. Mesma quantidade — e' o mesmo rodata
+repetido no dump NAND, nenhuma copia a mais, nenhuma com codigo junto.
 
 
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)

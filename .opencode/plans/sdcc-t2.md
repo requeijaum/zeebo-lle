@@ -583,3 +583,33 @@ referenciada.
 
 O host-side ja tem o leitor FAT32/LFN completo e testado (imagem hostil de
 256 MiB, LFN de 200 chars) — mas isso testa o **leitor**, nao o hfat do firmware.
+
+
+## Atualizacao 11: o que e' um .mif, e onde o OEMFS esta' de fato
+
+Decodifiquei o formato do `.mif`: e' o **descritor/manifesto de um modulo BREW** —
+header com tabela de offsets e strings em UTF-16LE (titulo, fabricante, versao,
+timestamp, CRC). Exemplo: `276121.mif` = "Nefs" / "Need For Speed Carbon";
+`12875.mif` = "HI Corporation" / "2004, HI Corporation" / "3.0.0. 0. ".
+**Nao e' codigo.** O conteudo do modulo vem separado (e' o que esta em `mod/NNNNN/`
+na extracao: jogos).
+
+Onde as coisas estao:
+- `fs:/mif/*.mif` = modulos BREW, no **cartao SD**. A extracao tem **65 `.mif`** e
+  71 diretorios em `mod/`. Nenhum e' o filesystem; **nao existe `19917.mif`**.
+- O `/mif` do **EFS2** (FS interno do celular) e' outra coisa: `flixfile.dat`,
+  `sdautocopy.log`. Nao sao modulos.
+- `card0..card3` da extracao: **vazios**.
+
+**Refinamento importante:** se as strings de OEMFS/hfat estao no rodata do APPS e
+nada no APPS as referencia, a explicacao coerente e' que quem as referencia esta
+**fora** do APPS — um modulo `.mif` linkando contra simbolos exportados pelo
+APPS. E' exatamente o modelo de `fs:/mif/` + `OEMFS_Open` como simbolo exportado.
+Entao as strings no APPS sao **prova da existencia do modulo**, nao da sua
+implementacao — o que reforca o bloqueio em vez de afrouxa-lo.
+
+**A NAND tambem nao tem:** `f_lfnint` aparece 3x em `1.1.2.bin`, 3x em
+`1.1.2_spare.bin`, 3x em `1.1.2_APPS.bin` — mesmo rodata, nenhuma copia com codigo.
+
+**Requisito para fechar H2/H3 pelo guest:** o modulo que exporta `OEMFS_Open`
+(`19917.mif`) **e** o conteudo dele. Nenhum dos dois esta disponivel.
