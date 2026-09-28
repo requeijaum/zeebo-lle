@@ -550,6 +550,54 @@ Gate `sdcc-opcond` + mutante `NO_LONG_RSP` (o driver pede 136 bits e o stub fing
 que nao viu): reprova em `sdcc-csd` **e** `sdcc-opcond`. **11 mutantes no probe.**
 
 
+### A CAMADA DE FILESYSTEM: onde ela esta', e o que ja sabemos dela
+
+O objetivo original (levar um LFN hostil ate o `strcpy`) passa pelo OEMFS/hfat.
+Rastreei a superficie pelo dump, e ela **esta' compilada dentro da imagem** — as
+minhas primeiras leituras de que o codigo vivia so' no modulo `.mif` estavam
+erradas. Os nomes-fonte estao todos presentes:
+
+```
+..\..\apps\nonpkbrew\pk\src\msm\OEMFS.c
+fs_ext_hfat.c   hfat_common.c   hfat_lfn.c   hfat_port_f.c
+```
+
+E a API completa, pelas strings de trace: `OEMFS_Open/Close/Read/Write/Seek/
+Tell/Truncate/Remove/Rename/Rmdir/Mkdir/NativePath/MCPNativePath/GetNativePath/
+GetMCPNativePath/GetFreeSpaceEx/SpaceAvail/SpaceUsed/Test/GetAttributes/
+GetOpenFileAttributes/GetOpenFileSize/FillInfo/EnumStart/EnumNext/EnumStop`.
+
+**O detalhe que interessa ao H2/H3:** existem **pools de buffer nomeados** no
+hfat, e um deles e' explicitamente o de intermediarios de LFN:
+
+```
+Out of hfat Path buffers
+Out of hfat f_name buffers
+Out of hfat f_lfnint buffers
+Attempt to free bad hfat f_lfnint buffer
+Attempt to free bad hfat f_name buffer
+Attempt to free bad hfat path buffer
+Invalid drive letter used for hfat mount
+```
+
+`f_lfnint` e' o pool de "LFN intermediate" — a estrutura que um nome longo
+adversarial precisa ocupar, e o primeiro candidato a exhaustao. A formatacao do
+cartao segue `%s.mif` e `fs:/mif/19917.mif`, ou seja, applets sao modulos
+carregados do cartao; o OEMFS, nao.
+
+**O que a tabela de asserts entrega, e o que nao.** As strings sao referenciadas
+por uma tabela de registros `{ptr_nome_da_funcao, ptr_arquivo, linha, ...}`. No
+dump ela e' **fina**: `OEMFS.c` tem 2 entradas (`@@@ OEMFS_Open`,
+`@@@ OEMFS_Read`) e `hfat_lfn.c` tem 4 (`Some called _towchar`,
+`Someone called _fromwchar`, `Global find2 Buffer in use`). Isso **nao** localiza
+o codigo de LFN — sao pontos de trace, nao a tabela de funcoes. Localizar exige
+rastrear as estruturas do pool, que e' trabalho proprio.
+
+Entao, com honestidade: **o caminho do driver ate o setor esta' fechado e medido;
+a montagem do filesystem em cima dele nao esta' medida.** Nada do hfat foi
+exercitado, e o gate nao finge o contrario.
+
+
 ## L2 RESOLVIDO: a identificacao avanca (CMD7 -> CMD16 -> CMD13)
 
 O travamento **nao** era a T2, e a premissa estava errada. Tres correcoes:

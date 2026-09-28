@@ -522,3 +522,29 @@ O padrao se repete: sempre que eu nao sabia a disposicao de um dado, eu chutei e
 fiz um gate falso. Aqui, em vez de chutar, o gate mede **dependencia** — o que o
 driver faz depende do que o cartao devolve. E' a forma correta de fechar um
 contrato cujo layout interno eu ainda nao conheco.
+
+
+## Atualizacao 9: a fronteira, e o que ela me diz
+
+A identificacao esta' **completa e medida** (CMD7/16/13 com r0=0, CMD2+CMD3, CMD9,
+setor lido byte-exato). A proxima camada e' o OEMFS/hfat, e ela **esta' dentro da
+imagem** — corrige a minha leitura apressada de que o codigo so' vivia no modulo
+`.mif`. Nomes-fonte presentes: `OEMFS.c`, `fs_ext_hfat.c`, `hfat_common.c`,
+`hfat_lfn.c`, `hfat_port_f.c`. API completa visivel pelas strings de trace.
+
+**O detalhe relevante ao H2/H3:** pools de buffer nomeados, um deles
+`f_lfnint` = "LFN intermediate" —
+
+    Out of hfat f_lfnint buffers
+    Out of hfat f_name buffers
+    Out of hfat Path buffers
+    Invalid drive letter used for hfat mount
+
+E' o primeiro candidato a exhaustao por nome longo adversarial.
+
+**A tabela de asserts e' fina e nao localiza codigo:** `OEMFS.c` tem 2 entradas,
+`hfat_lfn.c` tem 4. Sao pontos de trace, nao tabela de funcoes. Rastrear o codigo
+de LFN exige seguir as estruturas do pool.
+
+**Estado honesto:** o caminho ate o setor esta' fechado; a montagem do filesystem
+em cima dele NAO esta' medida, e nenhum gate finge que esteja.
