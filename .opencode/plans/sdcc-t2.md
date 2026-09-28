@@ -613,3 +613,38 @@ implementacao — o que reforca o bloqueio em vez de afrouxa-lo.
 
 **Requisito para fechar H2/H3 pelo guest:** o modulo que exporta `OEMFS_Open`
 (`19917.mif`) **e** o conteudo dele. Nenhum dos dois esta disponivel.
+
+
+## Atualizacao 12: CORRECAO — o modulo 19917 NAO e' o OEMFS
+
+Tentei decodificar a lista de caminhos de modulo e **fui refutado pelos dados**.
+
+O APPS tem a lista em `0x111da894..0x111da948`, 11 entradas: `btilsec`,
+`qcsans_ttf`, `bbfe`, `brewappmgr`, `aeecoreapp`, `aeedebugapp`,
+`aeesmsdebugset`, `aeetelephonydebugset`, `aeedebugset`, `19917`, `19918`.
+Adjacentemente ha numeros pequenos que parecem ids (428, 249, 170, 223).
+
+**Mas nao consegui decodificar o layout do registro:** os valores que li como
+"ponteiro de funcao" nas posicoes +20 decodificam como **dados** (`movs r0,r0` de
+padding, `str r0,[r0,r0]`), nao codigo. Entao o layout continua desconhecido.
+
+**E o "19917 = OEMFS" nao se sustenta.** O motivo que eu tinha era **adjacencia
+de rodata**:
+
+    0x10a88e44  fs:/mif/19917.mif
+    0x10a88e56  OEMFS.c
+    0x10a88e5e  @@@ OEMFS_Read
+    0x10a88e6d  @@@ OEMFS_Open
+
+Quatro strings consecutivas — o que **nao** estabelece relacao. E a lista de
+caminhos esta' em `0x111da894`, cerca de **7,5 MB longe** dessas strings. O unico
+motivo que eu tinha era a adjacencia, e ele desaparece.
+
+**Estado honesto:** a identidade do modulo que exporta `OEMFS_Open` e'
+**desconhecida**. "O OEMFS e' um .mif" continua *plausivel* (o dump lista
+`fs:/mif/*.mif` e `OEMFS_Open`/`OEMFS_Read` aparecem como nomes de assert), sem
+prova.
+
+Falta: **descobrir qual modulo o carrega** e **obter esse modulo**. A extracao tem
+65 modulos e nenhum e' o filesystem; `card0..card3` estao vazios; a NAND repete o
+mesmo rodata do APPS.

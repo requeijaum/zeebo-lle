@@ -592,10 +592,39 @@ BREW**, nao codigo. Estrutura (little-endian):
 00d4  c3 92 02 01              tamanho/CRC
 ```
 
-O `276121.mif` traz "Nefs" / "Need For Speed Carbon". Entao
-`fs:/mif/19917.mif` e' o **descritor** do modulo 19917; o conteudo vem separado.
-Ha duas variantes: uma com header estruturado e outra opaca (alta entropia, nao
-descomprime com zlib).
+O `276121.mif` traz "Nefs" / "Need For Speed Carbon" — o `.mif` e' o **descritor**
+do modulo, e o conteudo vem separado. Ha duas variantes: uma com header
+estruturado e outra opaca (alta entropia, que nao descomprime com zlib).
+
+**CORRECAO: eu associei o modulo 19917 ao OEMFS, e isso nao se sustenta.** O
+APPS tem uma **lista de caminhos de modulo** em `0x111da894..0x111da948`, com 11
+entradas — `btilsec`, `qcsans_ttf`, `bbfe`, `brewappmgr`, `aeecoreapp`,
+`aeedebugapp`, `aeesmsdebugset`, `aeetelephonydebugset`, `aeedebugset`, `19917`,
+`19918`. Adjacentemente ha numeros pequenos que parecem ids (428, 249, 170, 223).
+**Nao consegui decodificar o layout do registro**: os valores que li como
+"ponteiro de funcao" nas posicoes +20 decodificam como **dados** (`movs r0,r0` de
+padding, `str r0,[r0,r0]`), nao como codigo.
+
+E o motivo da minha associacao e' exatamente o erro que eu ja corrigi seis vezes
+nesta fase: **adjacencia de rodata**. As strings
+
+```
+0x10a88e44  fs:/mif/19917.mif
+0x10a88e56  OEMFS.c
+0x10a88e5e  @@@ OEMFS_Read
+0x10a88e6d  @@@ OEMFS_Open
+```
+
+sao consecutivas no rodata, o que **nao** estabelece relacao alguma. E a lista de
+caminhos de modulo esta' em `0x111da894` — cerca de **7,5 MB longe** dessas
+strings. O unico motivo que eu tinha para o "19917 e' o OEMFS" era a adjacencia,
+e ele desaparece.
+
+**Consequencia:** a identidade do modulo que exporta `OEMFS_Open` e'
+**desconhecida**. A hipotese de que o OEMFS seja um `.mif` continua *plausivel*
+(o dump lista `fs:/mif/*.mif`, e `OEMFS_Open`/`OEMFS_Read` aparecem como nomes
+de assert), mas **nao esta' provada, e nenhum modulo especifico esta'
+identificado**.
 
 **Onde as coisas estao, de fato:**
 
@@ -616,6 +645,25 @@ simbolos exportados pelo APPS. E' exatamente o modelo de `fs:/mif/` +
 
 **A NAND tambem nao tem.** Contando ocorrencias de `f_lfnint`: `1.1.2.bin` = 3,
 `1.1.2_spare.bin` = 3, `1.1.2_APPS.bin` = 3. Mesma quantidade — e' o mesmo rodata
+
+**ONDE ISSO PARA, COM HONESTIDADE.** O que e' medido:
+
+- a implementacao do OEMFS/hfat **nao esta' no APPS** — as format strings nao tem
+  referencia por codigo (nem dword literal, nem `ldr [pc]`, nem `movw`+`movt`);
+- a **NAND tambem nao tem** — `f_lfnint` aparece 3x em `1.1.2.bin`, 3x em
+  `1.1.2_spare.bin`, 3x em `1.1.2_APPS.bin`: o mesmo rodata, sem codigo junto;
+- a extracao tem **65 modulos BREW** (jogos), `card0..card3` **vazios**, e
+  **nenhum `19917.mif`**;
+- o APPS lista 11 caminhos de modulo, mas **nao consegui decodificar o registro**
+  e **nenhum deles esta' associado ao OEMFS**.
+
+O que **nao** e' medido: **qual modulo exporta `OEMFS_Open`**. Eu tinha dito
+`19917.mif`, e isso vinha de adjacencia de rodata — sem valor. A hipotese "o OEMFS
+e' um `.mif`" continua plausivel, sem prova.
+
+Para fechar o H2/H3 pelo guest falta **descobrir qual modulo o carrega** e
+**obter esse modulo**. Sem os dois, nao ha como exercitar o hfat, e prefiro dizer
+isso a escrever um gate sobre rodata nao referenciada.
 repetido no dump NAND, nenhuma copia a mais, nenhuma com codigo junto.
 
 
