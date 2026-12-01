@@ -264,6 +264,9 @@ struct Harness {
     u32 prev_pc = 0;
     int avf_log = 0;
     u32 img_pfn = 0, img_user = 0;
+    bool win_on = false;
+    u32 win_prev = 0, win_n = 0;
+    std::pair<u32, u32> win_log[400];
     std::vector<std::pair<u32, u32>> resume_q;   // ISHELL_Resume: callbacks do proximo turno do laco
     u32 avf_prev = 0;
     int shell_slot_log = 0;
@@ -477,7 +480,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     // Chamadas da vtable do RootForm: mostra quais metodos o applet aciona.
     for (size_t i = 0; i < h->form_vt_fns.size(); ++i) {
         if ((h->form_vt_fns[i] & ~1u) == pc) {   // bit0 = Thumb
-            if (h->form_vt_hits < 60) {
+            if (h->form_vt_hits < 400) {
                 ++h->form_vt_hits;
                 std::printf("    [form-vt] slot=%u pc=0x%08x lr=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x\n",
                             h->form_vt_slots[i], pc, lr, r1, r2, r3);
@@ -519,6 +522,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         return;
     }
     if (pc == K_MUTEX_1 || pc == K_MUTEX_2 || pc == K_MUTEX_3) { finish(0); return; }
+    if (h->win_on) {   // janela de rastreio de saltos (ZWHEEL_LLE_TRACE_CTOR)
+        if (pc != h->win_prev + 4u && pc != h->win_prev + 2u && h->win_n < 400 && pc < TRAMP_BASE) {
+            h->win_log[h->win_n++] = {h->win_prev, pc};
+        }
+        h->win_prev = pc;
+    }
     if (pc >= 0x16000000u && pc < 0x16090000u) {
         if (pc != h->prev_pc + 4u && pc != h->prev_pc + 2u) {
             h->tail[h->tail_n++ % 64u] = (h->prev_pc << 0) ; // origem
@@ -767,8 +776,28 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     if (ctor) {
                         const u32 z0 = 0;
                         uc_mem_write(uc, r2, &z0, 4);
+                        const char* tc = std::getenv("ZWHEEL_LLE_TRACE_CTOR");
+                        const bool wtrace = tc && static_cast<u32>(std::strtoul(tc, nullptr, 0)) == clsid;
+                        if (wtrace) { h->win_on = true; h->win_n = 0; h->win_prev = 0; }
                         out = call_guest(h, ctor, ISHELL_OBJ, clsid, r2, 0);
+                        if (wtrace) {
+                            h->win_on = false;
+                            std::printf("    [ctor-trace] clsid=0x%08x saltos:", clsid);
+                            for (u32 i = 0; i < h->win_n; ++i)
+                                std::printf(" %x>%x", h->win_log[i].first, h->win_log[i].second);
+                            std::printf("\n");
+                        }
                         u32 got = 0; uc_mem_read(uc, r2, &got, 4);
+                        // Os construtores de APPS devolvem rc=0 com objeto NULL na primeira
+                        // chamada (estado de boot, ver ICM). Repetir NAO ajuda em 0x01011811 e
+                        // 0x01006c01 (o ctor bloqueia esperando outra tarefa e gasta o limite de
+                        // instrucoes), entao so com ZWHEEL_LLE_TABLE_RETRY=1.
+                        if (!out && !got && std::getenv("ZWHEEL_LLE_TABLE_RETRY")) {
+                            uc_mem_write(uc, r2, &z0, 4);
+                            out = call_guest(h, ctor, ISHELL_OBJ, clsid, r2, 0);
+                            uc_mem_read(uc, r2, &got, 4);
+                            std::printf("    [class-table] retry clsid=0x%08x -> rc=0x%08x obj=0x%08x\n", clsid, out, got);
+                        }
                         if (got && h->created.size() < 400) {
                             u32 ovt = 0; uc_mem_read(uc, got, &ovt, 4);
                             h->created.push_back({clsid, got, ovt, "APPS-tab"});

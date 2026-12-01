@@ -249,7 +249,15 @@ Sequência medida depois do `EVT_APP_START`:
 Também some o `gl=1` antigo: a faixa de trampolins de `IEGL` capturava endereços acima dela (a nova família `IImage` caía lá).
 Continua sem pintura: `IDisplay` em `0:4 1:3 16:1 18:3 19:3`, canvas com 0 pixels.
 
-## 25. Próximos passos naturais
+## 25. O slot 6 do RootForm pede duas classes que não saem do construtor
+
+Depois da animação, o `RootForm` (slot 6, chamado por `tectoy.mod+0x1750`) pede ao shell `0x01006C01` (ctor `0x11267D05`) e `0x01011811` (ctor `0x10E98053`), ambas da tabela de classes do firmware, e as duas voltam com `rc=0` e **objeto NULL**, sem erro.
+Diferente do ICM, repetir o construtor não ajuda (`ZWHEEL_LLE_TABLE_RETRY=1` mostra `rc=0 obj=0` de novo e custa ~2 s por tentativa).
+`ZWHEEL_LLE_TRACE_CTOR=<clsid>` rastreia os saltos de dentro do construtor: o de `0x01011811` chama `0x10F3AD94(1)` e atravessa uma cadeia de inicialização de ~100 saltos até um laço em `0x1112FBFC..0x1112FC04` (`0x11166E98` lê `[0xFF000FF0]+0xA`, uma estrutura de contexto de tarefa) que se repete até o limite de instruções do `call_guest`.
+Hipótese NÃO verificada: o construtor bloqueia esperando outra tarefa do firmware (espera por semáforo/mensagem) que o emulador não executa; se for isso, o caminho é dar ao harness um agendador mínimo de tarefas ou implementar essas duas classes nativamente. Falta confirmar qual valor o laço testa e quem o escreveria.
+Estado: o título continua sem chamar `IDisplay` para desenhar.
+
+## 26. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
