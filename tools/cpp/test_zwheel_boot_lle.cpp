@@ -1928,6 +1928,15 @@ int main() {
             uc_mem_write(uc, lock_tbl, zeros, sizeof(zeros));
             uc_mem_write(uc, 0x1145b520u, &owner_tbl, 4);
             uc_mem_write(uc, 0x1145b524u, &lock_tbl, 4);
+            // Tabela indexada do SO (global 0x1145B504; 0x103B4AD0 le [[0x1145B50C] + id*8 + 4]):
+            // o init do SO a preenche; sem ela o ctor do ICM le o endereco 0xC. Entradas zeradas
+            // (valor derivado so da forma do codigo; o conteudo real e desconhecido).
+            {
+                const u32 os_tbl = 0x2f004500u;
+                const u8 z2[0x200] = {0};
+                uc_mem_write(uc, os_tbl, z2, sizeof(z2));
+                uc_mem_write(uc, 0x1145b50cu, &os_tbl, 4);
+            }
             // Taxa do relogio de sono: o init de tempo do SO (0x1106DBBC) chama
             // set_rate(1<<15) = 32768 Hz, que grava em [0x11A75468+0xC]. Sem isso a
             // conversao ticks->ms (0x10C9730C) divide por zero e o firmware aborta

@@ -364,7 +364,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Próximo bloqueio: `0x103B4AE0` lê `[tabela+8]` (`tabela` é uma global em `0x103B4D84` ainda a zero) e acessa o endereço `0xC`, ou seja, uma tabela de tarefas/threads do SO que o init de SO real preencheria. A primeira chamada do ICM continua terminando em falha e o `oem-init` continua sem escrita nos campos do applet.
 - Os resultados de desenho não mudaram: 0 pixels, `IDisplay` sem chamadas de desenho. O `PASS` da bancada se mantém.
 
-## 40. Próximos passos naturais
+## 40. Tabela indexada do SO: a primeira chamada do ICM deixa de falhar
+
+- `0x103B4AD0` devolve `[[0x1145B50C] + id*8 + 4]` (ou `[0x1145B508]` para `id == 0`), com a global `0x1145B504` na imagem de dados de APPS (`{0x80000000, 0x80000000, 0}`); o ponteiro em `+8` fica nulo porque o init do SO não roda. O harness aloca 0x200 bytes zerados em `0x2F004500` e grava o ponteiro em `0x1145B50C` (conteúdo real desconhecido; só a forma do código sustenta isso).
+- Com isso, com `ZWHEEL_LLE_FAKE_MIF=1`, o boot inteiro roda **sem nenhum `[FAULT]`** (antes sobrava a exceção do ICM). O ICM responde `rc=0` já na primeira chamada.
+- O aviso `INFO:oem-init` ("nenhuma escrita nos campos") está desatualizado: o tracer de escritas mostra `pApplet+0x28`/`+0x2c` sendo gravados. Fica para revisão.
+- Continuam: 0 pixels, `IDisplay` sem desenho (`0:16 1:15 3:12 4:5 16:1 18:3 19:3`), 400 chamadas ao RootForm (teto da medição).
+
+## 41. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
