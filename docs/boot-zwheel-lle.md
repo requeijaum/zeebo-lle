@@ -187,7 +187,17 @@ Com o ICM real o `EVT_APP_START` entra na rotina de superfície em `tectoy.mod+0
 Ainda não há `DrawText`/`DrawRect`: `draws` continua 1 (o desenho sintético do portão), então a fábrica de superfície monta o descritor e o desenho propriamente dito acontece depois.
 Efeito colateral honesto: nesse caminho o applet abre `tt_dlqueue.db`, que não existe no pacote (é criado na primeira execução no aparelho) — entrou na lista de ausentes esperados do portão `vfs-deps`.
 
-## 18. Próximos passos naturais
+## 18. Canvas real e a medicao de que o applet nao desenha
+
+O bitmap do dispositivo agora aponta para um canvas RGB565 real do harness (`0x2D000000`, 640×480×2): `IBMP_OBJ+0x08` = canvas, que é exatamente o campo de onde o código do applet copia o ponteiro de pixels (`tectoy.mod+0x65408`).
+`INFO:canvas` conta os pixels escritos e `ZWHEEL_LLE_DUMP_BMP=arquivo.ppm` grava o canvas em P6.
+Medição: **0 pixels** — o applet nunca escreve no canvas.
+`INFO:display-slots` mostra o histograma de chamadas ao `IDisplay` em todo o boot + bateria: `0:4 1:3 16:1 18:3 19:3`. Ou seja, `DrawText`(5), `DrawRect`(6), `Blt`(7) e `Update`(8) **nunca** são chamados.
+Dirigir o ICM real na mão (`ZWHEEL_LLE_DRIVE_ICM=1`) devolve `0x0E`/`0x14` na maioria dos slots (7, 8, 10, 11, 13 e 18 devolvem 0) e não eletiva widget nem desenha.
+Forçar `pApplet+0x2C` = ICM (`ZWHEEL_LLE_FORCE_ICM=1`) faz os eventos OEM `0x7B00..0x7B16` voltarem 0 (tratados) em vez de 1, mas `pApplet+0x3580` continua 0 e nada é pintado.
+Conclusão medida: com ICM real o applet executa mais caminho, mas o laço de pintura do RMUI não é acionado — o descritor de superfície é montado e abandonado.
+
+## 19. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

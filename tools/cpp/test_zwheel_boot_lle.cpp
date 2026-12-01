@@ -133,6 +133,11 @@ static constexpr u32 IGL_OBJ    = 0x2f003900u, IGL_VT    = 0x2f001a00u;
 static constexpr u32 IEGL_OBJ   = 0x2f003b00u, IEGL_VT   = 0x2f001c00u;
 static constexpr u32 IHIST_OBJ  = 0x2f003d00u, IHIST_VT  = 0x2f003e00u;
 static constexpr u32 APPCTX_OBJ = 0x2f003000u;
+// Canvas do harness: buffer RGB565 real entregue ao applet como "bitmap do
+// dispositivo". Se o applet pinta por escrita direta de memoria, os pixels
+// aparecem aqui.
+static constexpr u32 CANVAS     = 0x2d000000u;
+static constexpr u32 CANVAS_SIZE = 640u * 480u * 2u;
 static constexpr u32 TRAMP_BASE = 0x2f010000u;
 static constexpr u32 SENTINEL   = 0x2f00f000u;
 // Pilha do guest: 32 MB, topo em STACK_TOP. SQlite/forms usam frames grandes e
@@ -232,6 +237,9 @@ struct Harness {
     // Observação de escritas no objeto do form (para descobrir quem o configura).
     u32 watch_lo = 0, watch_hi = 0;
     int watch_hits = 0;
+    u32 rdwatch_lo = 0, rdwatch_hi = 0;   // leituras do descritor de superficie
+    int rdwatch_hits = 0;
+    std::map<int, u32> disp_slots;        // IDisplay: slot -> chamadas
     int watch_limit = 40;
     int active_writes = 0;
     int icm_writes = 0;
@@ -520,6 +528,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
 
     const int fam  = static_cast<int>(idx / kStride);
     const u32 slot = idx % kStride;
+    if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(slot)];
     if (slot == 16u && std::getenv("ZWHEEL_LLE_ICM_RETRY") && h->trace16 < 12) {
         ++h->trace16;
         std::printf("    [slot16] fam=%d pc=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
@@ -1166,6 +1175,18 @@ static void hook_mmio_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, 
     uc_mem_write(uc, addr, &v, static_cast<size_t>(size));
 }
 
+// Loga leituras do descritor de superficie (largura/altura/pitch) no form.
+static void hook_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t, void* ud) {
+    auto* h = static_cast<Harness*>(ud);
+    if (addr < h->rdwatch_lo || addr >= h->rdwatch_hi) return;
+    if (h->rdwatch_hits >= 24) return;
+    ++h->rdwatch_hits;
+    u32 pcv = 0;
+    uc_reg_read(uc, UC_ARM_REG_PC, &pcv);
+    std::printf("    [desc-read] +0x%03x size=%d pc=0x%08x\n",
+                static_cast<unsigned>(addr - h->rdwatch_lo), size, pcv);
+}
+
 // Loga escritas na faixa vigiada (o objeto do form) com PC e offset.
 static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t value, void* ud) {
     auto* h = static_cast<Harness*>(ud);
@@ -1288,6 +1309,7 @@ int main() {
     uc_mem_map(uc, 0xc5400000u, 0x10000u, UC_PROT_ALL);   // timer de alta resolução
     uc_mem_map(uc, STACK_BASE, STACK_TOP - STACK_BASE, UC_PROT_ALL); // stack
     uc_mem_map(uc, 0x2f000000u, 0x00040000u, UC_PROT_ALL); // objetos/trampolins
+    uc_mem_map(uc, CANVAS, CANVAS_SIZE, UC_PROT_ALL);      // canvas RGB565
     uc_mem_map(uc, 0x30000000u, 0x02000000u, UC_PROT_ALL); // heap
     uc_mem_map(uc, MOD_BASE - 0x1000u, 0x00200000u, UC_PROT_ALL); // tectoy.mod
 
@@ -1308,6 +1330,10 @@ int main() {
             {IGL_OBJ, IGL_VT},       {IEGL_OBJ, IEGL_VT},   {IHIST_OBJ, IHIST_VT},
         };
         for (const auto& o : objs) uc_mem_write(uc, o.obj, &o.vt, 4);
+        // O bitmap do dispositivo aponta para o canvas: +0x08 e onde o codigo do
+        // applet le o ponteiro de pixels (visto em tectoy+0x65408).
+        const u32 canvas_va = CANVAS;
+        uc_mem_write(uc, IBMP_OBJ + 8, &canvas_va, 4);
         const u32 shell = ISHELL_OBJ, disp = IDISP_OBJ;
         uc_mem_write(uc, APPCTX_OBJ + 0x0c, &shell, 4);
         uc_mem_write(uc, APPCTX_OBJ + 0x14, &disp, 4);
@@ -1655,9 +1681,17 @@ int main() {
                 }
                 h.watch_lo = held_form;
                 h.watch_hi = held_form + 0x400u;
-                uc_hook hk_w;
+                uc_hook hk_w, hk_r;
                 uc_hook_add(uc, &hk_w, UC_HOOK_MEM_WRITE,
                             reinterpret_cast<void*>(hook_mem_write), &h, 1, 0);
+                // Vigia a LEITURA do descritor de superficie do form
+                // (+0xB8 largura, +0xBC altura, +0xC0 pitch): mostra quem consome
+                // o descritor que a rotina 0x65380 monta.
+                h.rdwatch_lo = held_form + 0xb8u;
+                h.rdwatch_hi = held_form + 0xc8u;
+                uc_hook_add(uc, &hk_r, UC_HOOK_MEM_READ,
+                            reinterpret_cast<void*>(hook_mem_read), &h, 1,
+                            h.rdwatch_lo, h.rdwatch_hi);
                 if (g_verbose) std::printf("    [watch] form 0x%08x..0x%08x\n", h.watch_lo, h.watch_hi);
             }
         }
@@ -1681,12 +1715,46 @@ int main() {
                 }
             }
         }
+        // Experimento: dirigir o ICM real (o applet agora cria um). O ICM e o
+        // objeto OEM que o HandleEvent do tectoy procura em pApplet+0x2C para os
+        // eventos 0x7B0C/0x7B0D/0x7B10.
+        if (std::getenv("ZWHEEL_LLE_DRIVE_ICM")) {
+            u32 icm = 0, icm_vt = 0;
+            for (const auto& c : h.created) {
+                if (c.clsid == 0x01011810u && c.obj) { icm = c.obj; icm_vt = c.vt; }
+            }
+            std::printf("    [drive-icm] icm=0x%08x vt=0x%08x\n", icm, icm_vt);
+            for (u32 s0 = 0; icm && s0 < 24; ++s0) {
+                u32 fn = 0;
+                if (uc_mem_read(uc, icm_vt + s0 * 4u, &fn, 4) != UC_ERR_OK) break;
+                const bool code = (fn >= 0x10a00000u && fn < 0x11430000u);
+                if (!code) continue;
+                const int before = h.draws;
+                const u32 rc = call_guest(&h, fn, icm, h.p_applet, 0, 0);
+                pump();
+                u32 active = 0;
+                uc_mem_read(uc, h.p_applet + 0x3580u, &active, 4);
+                std::printf("    [drive-icm] slot=%u fn=0x%08x rc=0x%08x draws+%d active=0x%08x\n",
+                            s0, fn, rc, h.draws - before, active);
+            }
+        }
+
         // Varredura dos eventos OEM: o HandleEvent do tectoy manda 0x7B0C/0x7B0D/
         // 0x7B10 para o ICM em pApplet+0x2C. Com ZWHEEL_LLE_OEM_SWEEP=1 esses
         // eventos são entregues ao applet para ver se ele eletiva o form.
         if (std::getenv("ZWHEEL_LLE_OEM_SWEEP")) {
-            for (u32 evt = 0x7B0Au; evt <= 0x7B16u; ++evt) {
-                for (u32 wp : {0u, 1u}) {
+            // Terceira variante: wParam = objeto ICM. Se o applet guarda o ICM em
+            // pApplet+0x2C quando o recebe por evento, isto revela o contrato.
+            u32 icm_obj = 0;
+            for (const auto& c : h.created) if (c.clsid == 0x01011810u && c.obj) icm_obj = c.obj;
+            // Experimento: forcar pApplet+0x2C = ICM antes de entregar os eventos.
+            // Se o applet passa a criar/eletar widgets, +0x2C e o que falta.
+            if (std::getenv("ZWHEEL_LLE_FORCE_ICM") && icm_obj) {
+                uc_mem_write(uc, h.p_applet + 0x2Cu, &icm_obj, 4);
+                std::printf("    [force-icm] pApplet+0x2C = 0x%08x\n", icm_obj);
+            }
+            for (u32 evt = 0x7B00u; evt <= 0x7B16u; ++evt) {
+                for (u32 wp : {0u, icm_obj}) {
                     const int before = h.draws;
                     const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, evt, wp, 0);
                     pump();
@@ -2014,6 +2082,30 @@ int main() {
             }
             u32 top_cls = 0, top_n = 0;
             for (const auto& [c, n] : h.clsid_calls) if (n > top_n) { top_n = n; top_cls = c; }
+            {
+                // Pixels que o applet escreveu direto no canvas (RGB565).
+                std::vector<u16> canvas(CANVAS_SIZE / 2u, 0);
+                uc_mem_read(uc, CANVAS, canvas.data(), CANVAS_SIZE);
+                u32 nz = 0, first = 0xffffffffu;
+                for (u32 i = 0; i < canvas.size(); ++i) {
+                    if (canvas[i]) { ++nz; if (first == 0xffffffffu) first = i; }
+                }
+                std::printf("INFO:canvas — %u pixel(s) nao-zero de %zu (primeiro=%u)\n",
+                            nz, canvas.size(), first);
+                if (const char* pp = std::getenv("ZWHEEL_LLE_DUMP_BMP")) {
+                    if (FILE* pf = std::fopen(pp, "wb")) {
+                        std::fprintf(pf, "P6\n%u %u\n255\n", 640u, 480u);
+                        for (u16 c : canvas) {
+                            const u8 rgb[3] = {static_cast<u8>(((c >> 11) & 0x1f) * 255 / 31),
+                                               static_cast<u8>(((c >> 5) & 0x3f) * 255 / 63),
+                                               static_cast<u8>((c & 0x1f) * 255 / 31)};
+                            std::fwrite(rgb, 1, 3, pf);
+                        }
+                        std::fclose(pf);
+                        std::printf("     canvas: %s (P6 640x480)\n", pp);
+                    }
+                }
+            }
             std::printf("INFO:form-dispatch — applet chamou %d metodo(s) da vtable do RootForm "
                         "durante boot + bateria de eventos\n", h.form_vt_hits);
             if (!h.stub_classes.empty()) {
@@ -2026,6 +2118,15 @@ int main() {
                     s0 += b;
                 }
                 std::printf("INFO:stub-classes — %u pedido(s) cairam no stub:%s\n", tot, s0.c_str());
+            }
+            if (!h.disp_slots.empty()) {
+                std::string s1;
+                for (const auto& [sl, n2] : h.disp_slots) {
+                    char b[24];
+                    std::snprintf(b, sizeof(b), " %d:%u", sl, n2);
+                    s1 += b;
+                }
+                std::printf("INFO:display-slots — chamadas ao IDisplay por slot:%s\n", s1.c_str());
             }
             std::printf("INFO:mcp-dispatch — applet chamou %d metodo(s) da vtable do ZEEBOMCP "
                         "(%zu slot(s) de codigo mapeados)\n", h.mcp_vt_hits, h.mcp_vt_fns.size());
