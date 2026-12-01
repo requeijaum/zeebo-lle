@@ -542,7 +542,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Os pedidos de `LoadImage` (raw slot 19) são na verdade `LoadResImage(arquivo, id)`: `r2` = id do recurso (`tectoy_pt.brf` ids 5029/5008/5050, que só existem em `tectoyli.brf`; `widgets.mif` ids 0xCB/0xCC). O stub agora lê o PNG do recurso (tipo 6: o `u16` de tamanho do MIME **inclui os próprios 2 bytes**; dados = PNG) no `.brf` pedido ou, na falta, em `tectoyli.brf`, e devolve largura e altura do `IHDR` em `GetInfo` (sem decodificar os pixels): 5029 = 39x25, 5008 = 576x313, 5050 = 282x269.
 - Efeito: o texto longo passa a ter extent 218x286 (visível) com 218x644 (rolagem); o painel é 576x313 e a barra lateral 12x286. `PASS draws=1546 textos=2 eventos=57`. Ainda só `Z-Pad` é desenhado: o texto longo não gera `DrawText`; falta ver por quê (recorte/ordem de pintura) e decodificar os PNG para pintar o painel (a barra aparece com o contorno vermelho do widget vazio).
 
-## 66. Próximos passos naturais
+## 66. Quais widgets de texto são pintados
+
+- Rastreadores novos (`ZWHEEL_LLE_TRACE_STYLE=1`): `[text-draw]` (entrada do `Draw` do widget de texto `0x01028E2A`, `0x11356E80`, chamado de `0x11354099`), `[text-paint]` (rotina de desenho de linha `0x11357118`, com recorte e `x, y` em `r2, r3`) e `[cont-slot 3/4]` (slots 3 e 4 do contêiner `0x01028E3F`, que recebem retângulo e são invalidação, não desenho).
+- No boot só 4 widgets de texto têm o `Draw` chamado (`0x301AE700`, `0x30254D00`, `0x3034A460`, `0x30382D88`, dois por tela do Z-Pad) e só dois chegam ao `DrawText` (os de `Z-Pad`, com `x=286, y=62`, recorte `(286,62)-(355,90)`). Os demais widgets de texto, incluindo o de 432 caracteres, nunca têm o `Draw` chamado, embora agora tenham extent válido (218x286).
+- Hipótese (não verificada): o percurso de pintura dos filhos de `0x01028E3F` depende das posições dos filhos, que o próprio contêiner calcularia ao ser dimensionado (`SetExtent` de contêiner de layout), e nenhum contêiner `0x01028E3F` recebe `SetExtent` no boot (nem o da primeira tela). Os `Draw` que ocorrem são dos widgets que o título posiciona à mão. Para testar: descobrir qual interface de `0x01028E3F` implementa `SetExtent` (o slot 7 da vtable do filho `base+0x1C` devolve `this+0x64`, não é setter) e chamar com 640x480 no retorno de `call_guest` de profundidade 0.
+
+## 67. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

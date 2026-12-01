@@ -818,6 +818,20 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         uc_mem_read(uc, vt + 0x14u, &fn, 4);
         std::printf("    [tectoy-parent-extent] obj=0x%08x vt=0x%08x getextent=0x%08x -> %dx%d\n", obj, vt, fn, static_cast<int>(ex[0]), static_cast<int>(ex[1]));
     }
+    if (pc == 0x11357118u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 w0 = 0, w1 = 0;
+        uc_mem_read(uc, r0 + 0xCu, &w0, 4);
+        uc_mem_read(uc, r0 + 0x10u, &w1, 4);
+        std::printf("    [text-paint] this=0x%08x ext=%dx%d r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x clip=(%d,%d)-(%d,%d)\n", r0, static_cast<int>(w0), static_cast<int>(w1),
+                    r1, r2, r3, lr, h->clip_x0, h->clip_y0, h->clip_x1, h->clip_y1);
+    }
+    if ((pc == 0x11341426u || pc == 0x113412B4u) && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        static int nn = 0;
+        if (nn++ < 80) std::printf("    [cont-slot %s] this=0x%08x r1=0x%08x r2=0x%08x lr=0x%08x\n", pc == 0x11341426u ? "4" : "3", r0, r1, r2, lr);
+    }
+    if (pc == 0x11356E80u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        std::printf("    [text-draw] this=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", r0, r1, r2, r3, lr);
+    }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
     }
