@@ -267,7 +267,7 @@ struct Harness {
     u32 prev_pc = 0;
     int avf_log = 0;
     u32 img_pfn = 0, img_user = 0;
-    int spin_log = 0, spin_n = 0, list_n = 0, cw_n = 0;
+    int spin_log = 0, spin_n = 0, list_n = 0, cw_n = 0, tx_n = 0;
     bool win_on = false;
     u32 win_prev = 0, win_n = 0;
     std::pair<u32, u32> win_log[20000];
@@ -556,6 +556,16 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         const u32 next = pc + 4u;
         uc_reg_write(uc, UC_ARM_REG_PC, &next);
         return;
+    }
+    if ((pc == 0x11349596u || pc == 0x113495a4u) && h->tx_n < 60) {   // widgets: QI do item -> GetText
+        ++h->tx_n;
+        u32 vt = 0, fn = 0, iid_lit = 0, vt2 = 0;
+        uc_mem_read(uc, r0, &vt, 4);
+        uc_mem_read(uc, vt + (pc == 0x11349596u ? 8u : 0x1cu), &fn, 4);
+        uc_mem_read(uc, 0x1134963cu, &iid_lit, 4);
+        (void)vt2;
+        std::printf("    [item-text] %s obj=0x%08x vtbl=0x%08x fn=0x%08x r1=0x%08x\n",
+                    pc == 0x11349596u ? "QI" : "GetText", r0, vt, fn, r1);
     }
     if (pc == 0x10E89240u && h->list_n < 30) {   // percorre lista ligada de timers do firmware
         ++h->list_n;
@@ -1040,7 +1050,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             }
             if (slot == 19) {  // LoadImage(this, path=r1, ...): IImage se o arquivo existe no VFS
                 const std::string raw = read_cstr(uc, r1);
-                const bool has = h->vfs.count(norm_vfs(raw)) != 0;
+                // Experimento: ZWHEEL_LLE_FAKE_MIF=1 trata widgets.mif (que nao esta nos dumps) como
+                // imagem vazia, para ver o que a classe de widget faz com ela.
+                const bool has = h->vfs.count(norm_vfs(raw)) != 0 ||
+                                 (std::getenv("ZWHEEL_LLE_FAKE_MIF") && raw == "widgets.mif");
                 h->opened_all.push_back(raw);
                 if (g_verbose) std::printf("    [LoadImage] '%s' -> %s\n", raw.c_str(), has ? "IImage" : "AUSENTE");
                 if (!has) h->missed.push_back(raw);
@@ -1273,6 +1286,27 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         case F_IFONT: {
             if (slot <= 1) { out = 1; break; }
             if (slot == 2) { poke(r2, 0); out = 3; break; }   // QueryInterface honesto
+            if (slot == 4) {   // MeasureText(this, pcText=r1, nChars=r2, nMaxWidth=r3, int* pnFits=[sp], int* pnPixels=[sp+4])
+                // Metrica PLACEHOLDER: celula fixa de 8 px por caractere (nao ha motor de fonte real).
+                u32 outp[2] = {0, 0};
+                uc_mem_read(uc, sp, outp, 8);
+                int32_t n = static_cast<int32_t>(r2);
+                if (n < 0) {   // -1: ate o NUL (limite 1024)
+                    n = 0;
+                    for (; n < 1024; ++n) {
+                        u16 ch = 0;
+                        if (!r1 || uc_mem_read(uc, r1 + 2u * static_cast<u32>(n), &ch, 2) != UC_ERR_OK || ch == 0) break;
+                    }
+                }
+                int32_t fits = n;
+                const int32_t maxw = static_cast<int32_t>(r3);
+                if (maxw >= 0 && fits > maxw / 8) fits = maxw / 8;
+                const int32_t px = fits * 8;
+                if (outp[0]) uc_mem_write(uc, outp[0], &fits, 4);
+                if (outp[1]) uc_mem_write(uc, outp[1], &px, 4);
+                out = 0;
+                break;
+            }
             if (slot == 5) {                                   // GetInfo(this, AEEFontInfo* pfi=r1)
                 u16 asc_desc[2] = {12, 4};
                 if (r1) uc_mem_write(uc, r1, asc_desc, 4);
@@ -1514,6 +1548,18 @@ static u32 call_guest(Harness* h, u32 entry, u32 r0, u32 r1, u32 r2, u32 r3) {
             uc_reg_read(uc, UC_ARM_REG_LR, &lrf);
             std::printf("    [FAULT] entry=0x%08x err=%s pc=0x%08x sp=0x%08x depth=%d lr=0x%08x r0-r7=%08x %08x %08x %08x %08x %08x %08x %08x\n",
                         entry, uc_strerror(err), pc, sp_now, g_depth, lrf, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+            // Retornos provaveis na pilha (palavras impares em codigo Thumb de APPS/modulos).
+            std::printf("    [FAULT-stack]");
+            int shown = 0;
+            for (u32 o = 0; o < 0x300 && shown < 14; o += 4) {
+                u32 w = 0;
+                if (uc_mem_read(uc, sp_now + o, &w, 4) != UC_ERR_OK) break;
+                if ((w & 1u) && ((w >= 0x10000000u && w < 0x14000000u) || (w >= 0x16000000u && w < 0x16100000u))) {
+                    std::printf(" +%x:%08x", o, w);
+                    ++shown;
+                }
+            }
+            std::printf("\n");
         }
         ret = 0xfffffffeu;
     }

@@ -298,7 +298,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Nova falha: o callback do `Resume` lê memória não mapeada em `widgets.mod+0x113580D6`, uma rotina de layout de texto que percorre uma string de trás para frente com comprimento lixo (`0x52C0C76D`, que parece não inicializado). Origem do comprimento ainda não identificada.
 - Ainda 0 pixels; `IDisplay` sem desenho.
 
-## 31. Próximos passos naturais
+## 31. `IFont::MeasureText` e `widgets.mif`
+
+- O comprimento lixo da seção 30 vinha de `IFont` (slot 4, `MeasureText(pcText, nChars, nMaxWidth, *pnFits, *pnPixels)`): o harness devolvia sucesso sem escrever as saídas, e o layout de texto de `widgets.mod` (`0x11357FB2`, `[r5+0x1C]` é o objeto de fonte) usava o valor não inicializado. Agora o slot 4 escreve `pnFits` e `pnPixels` com uma **métrica placeholder** (célula fixa de 8 px por caractere; não existe motor de fonte).
+- O falta de leitura some e aparece a próxima: a criação da classe de widget `0x01028E26` chama `IShell` slot 19 com `widgets.mif`, que não está nos dumps (`fs:/mif/widgets.mif` existe só como nome em APPS), e o construtor desreferencia NULL (`0x107A683A`, endereço `0x78`). Com `ZWHEEL_LLE_FAKE_MIF=1` (imagem vazia) essa falha some; é só um experimento, o arquivo real não foi obtido.
+- Com isso, a classe mais pedida e ausente passa a ser `0x01039989` (12 pedidos, vinda do fabricante `0x103E20F5` da família `0x0102F679..681`), além de `0x01035156` (typeface) e `0x0106C411` (HID). O módulo XIP `qcsans_ttf` não atende `0x01035156` nem `0x01039989` (é tentado antes do stub).
+- Ainda 0 pixels e `IDisplay` sem chamadas de desenho (`0:4 1:3 16:1 18:3 19:3`).
+
+## 32. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
