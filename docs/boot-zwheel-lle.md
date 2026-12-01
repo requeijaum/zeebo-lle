@@ -350,7 +350,13 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Efeito: as duas falhas de leitura somem (sobra só a exceção da primeira chamada do ICM) e o `IDisplay` passa a receber `0:16 1:15 3:12 4:5 16:1 18:3 19:3`, ou seja, os widgets agora registram ouvintes e pedem o destino. Chamadas ao RootForm voltam a 400 (teto da medição) e eventos 57.
 - Ainda 0 pixels: não há `DrawText`/`FillRect`/`BitBlt`/`Update` no `IDisplay` nem escrita em `IBitmap` (`1:2 2:1 13:1`).
 
-## 38. Próximos passos naturais
+## 38. O ouvinte do `IDisplay` é um `AEECallback`; as mensagens do z-pad sumiram
+
+- O argumento do slot 3 do `IDisplay` é um `AEECallback` (`{pNext, pfnCancel, pfnNotify=0x11354159, pNotifyData=widget}`), um callback de um tiro que o display chama quando atualiza. O harness agora o enfileira como um `ISHELL_Resume` (`ZWHEEL_LLE_NO_DISPLAY_CB=1` desliga). `0x11354159` só reprograma um timer interno do widget (`ISHELL` slot 3 com `0x172`) e não desenha: `INFO:resume` passa a 14 callbacks, sem novas falhas, e o `IDisplay` segue sem desenho.
+- Depois do btfe os logs `Couldn't create z-pad instruction form (3)` e `Unable to launch z-pad intructions form` deixaram de aparecer; sobra apenas `Unable to create USB HID interface` (`0x0106C411`).
+- Chamadas do applet ao RootForm (histograma por slot, boot + bateria): slot 3 (`HandleEvent`) 69, slots 23–29 (widgets) ~270, slots 4/5/6/7/9 poucas. Nenhuma delas leva a `DrawText`/`FillRect`/`Update`; o próximo passo é achar quem, no RootContainer, decide pintar (invalidação, `Show`/ativação do formulário ou um evento de repintura que o harness não envia).
+
+## 39. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

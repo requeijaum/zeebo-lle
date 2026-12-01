@@ -1155,7 +1155,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 // widgets (0x11354DD0) usa este slot como registro de ouvinte: (this, struct*),
                 // com r1 = ponteiro. O stub de metricas gravava 12/4 em r2/r3, que ali sao
                 // ponteiros/objetos (apagava a vtable do IDisplay do harness).
-                if (r1 >= 0x1000u) { out = 0; break; }
+                if (r1 >= 0x1000u) {
+                    u32 lw[4] = {0};
+                    uc_mem_read(uc, r1, lw, sizeof(lw));
+                    if (g_verbose) std::printf("    [IDisplay listener] struct=0x%08x: %08x %08x %08x %08x\n", r1, lw[0], lw[1], lw[2], lw[3]);
+                    // AEECallback {pNext, pfnCancel, pfnNotify, pNotifyData}: o ouvinte do display e
+                    // um callback de um tiro (repintura); o harness o entrega no proximo turno.
+                    if (lw[2] && !std::getenv("ZWHEEL_LLE_NO_DISPLAY_CB") &&
+                        std::find(h->resume_q.begin(), h->resume_q.end(), std::make_pair(lw[2], lw[3])) == h->resume_q.end())
+                        h->resume_q.push_back({lw[2], lw[3]});
+                    out = 0;
+                    break;
+                }
                 poke(r2, 12);
                 poke(r3, 4);
                 out = 0;
