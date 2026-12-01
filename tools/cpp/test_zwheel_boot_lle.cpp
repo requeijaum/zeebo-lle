@@ -2322,6 +2322,24 @@ int main() {
                 {"EVT_KEY_PRESS(AVK_UP)",     0x101, 20},
                 {"EVT_KEY_PRESS(AVK_DOWN)",   0x101, 21},
             };
+            // ZWHEEL_LLE_EXTRA_EVENTS="evt:wp,evt:wp" acrescenta eventos antes da bateria.
+            if (const char* ex = std::getenv("ZWHEEL_LLE_EXTRA_EVENTS")) {
+                std::string sx(ex);
+                size_t pos = 0;
+                while (pos < sx.size()) {
+                    size_t end = sx.find(',', pos);
+                    if (end == std::string::npos) end = sx.size();
+                    const std::string tok = sx.substr(pos, end - pos);
+                    pos = end + 1;
+                    const size_t c = tok.find(':');
+                    const u32 ev = static_cast<u32>(std::strtoul(tok.c_str(), nullptr, 0));
+                    const u32 wp = c == std::string::npos ? 0u : static_cast<u32>(std::strtoul(tok.c_str() + c + 1, nullptr, 0));
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, ev, wp, 0);
+                    pump();
+                    std::printf("    [extra-event] evt=0x%x wp=%u rc=%u draws+%d\n", ev, wp, rc, h.draws - before);
+                }
+            }
             for (const auto& e : battery) {
                 const int before = h.draws;
                 const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, e.evt, e.wp, 0);

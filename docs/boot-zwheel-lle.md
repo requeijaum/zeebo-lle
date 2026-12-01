@@ -371,7 +371,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - O aviso `INFO:oem-init` ("nenhuma escrita nos campos") está desatualizado: o tracer de escritas mostra `pApplet+0x28`/`+0x2c` sendo gravados. Fica para revisão.
 - Continuam: 0 pixels, `IDisplay` sem desenho (`0:16 1:15 3:12 4:5 16:1 18:3 19:3`), 400 chamadas ao RootForm (teto da medição).
 
-## 41. Próximos passos naturais
+## 41. Eventos extras e o que o RootForm realmente é
+
+- `ZWHEEL_LLE_EXTRA_EVENTS="evt:wp,..."` envia eventos adicionais ao applet antes da bateria. `EVT_APP_RESUME`/`SUSPEND`/`BROWSE_URL`/`MESSAGE`/`CONFIG` (3, 2, 4, 5, 6) e a varredura `ZWHEEL_LLE_EVT_SWEEP` (0..0x30 e 0x100..0x130, `wParam` 0 e 23) não produzem nenhum desenho nem escrita no canvas.
+- O `HandleEvent` do RootForm (slot 3, `0x104269DF`) é um repassador: se `[this+0xC]` (função de tratamento instalada) for não nulo, chama-a com `r0 = [this+0x10]`; senão devolve 0. Vários slots da vtable (`0x10428C39`, `0x10428C3F`, `0x10428C79`) são corpos mínimos (`return 0`/erro). Ou seja, o RootForm é um invólucro de eventos e a pintura não parte dele.
+- O applet aciona o RootForm só pelos slots 0, 1, 3, 4, 5, 6 (`r1=1`, `r2` = o próprio ponteiro do slot) e 7 (via forms) e 24/26/28/29 (widgets, `tectoy+0x42DB0..0x42E14`). Não há slot de pintura chamado pelo título.
+- Hipótese ainda sem verificação: a pintura da Z-Wheel é feita pelo próprio `tectoy.mod` sobre a superfície `pApplet+0x2060` (a bancada já observa leituras ali) e não pelos widgets; isso explicaria 0 pixels mesmo com widgets e fontes de pé. O próximo teste é procurar em `tectoy.mod` quem escreve nessa superfície (`+0xA8` pixels, `+0xB8/+0xBC/+0xC0` largura/altura/pitch).
+
+## 42. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
