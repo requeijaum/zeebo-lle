@@ -449,7 +449,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O retângulo gigante passa por: rotina de borda do widget (`0x1133E7F7..E821`, que calcula o retângulo a partir de insets assinados de 8 bits lidos do estilo do widget, `0x11348AA4`/`0x1133BA06`) → repassador do canvas `0x11344FB1/FC9` → `IDisplay` `DrawRect`. Ou seja: o tamanho sai dos dados de estilo/tema do widget, que o módulo de widgets lê de `widgets.mif`. Com `FAKE_MIF=1` o arquivo é uma imagem vazia, então esses campos ficam com lixo; é provável (não verificado) que o retângulo absurdo seja consequência do arquivo ausente e não de um defeito do harness.
 - Sem o `widgets.mif` real não há como validar o layout dos widgets; esse é o limite atual desse caminho. A bancada guarda `ZWHEEL_LLE_TRACE_FONT` e um `[bigrect]` (pilha de retorno) para quem tiver o arquivo.
 
-## 52. Próximos passos naturais
+## 52. O retângulo absurdo tem forma de ponteiro do harness (evidência parcial)
+
+- `ZWHEEL_LLE_TRACE_STYLE=1` imprime, a cada passagem pela rotina de borda (`0x1133E7F6`), os registradores `r4..r7` e os bytes de `sp+0x10..0x70`. O bloco `sp+0x40` guarda o `IDisplay` (`0x2F002400`) e `sp+0x44` o retângulo base.
+- Nas passagens normais o retângulo base é razoável (`0,0,640,480`, `0,0,640,15`, `0,0,640,50`…). Nas duas passagens do widget de texto longo ele é `{x=100, y=21, 0x06A0, 0x2F00}`: os dois últimos `int16` são, byte a byte, `a0 06 00 2f`, isto é, o valor de 32 bits `0x2F0006A0`, que cai no mapa de objetos/trampolins do harness (`0x2F000000..0x2F03FFFF`). Outro caso: `0x2F000778` (`78 07 00 2f`).
+- Leitura: o retângulo do widget está sendo montado com um ponteiro do harness no lugar de `cx`/`cy` (os `int16` altos/baixos de `0x2F0006A0`). Isso aponta para um valor devolvido por um método que o stub implementa com um endereço (por exemplo, um método do `IFont`/`IBitmap`/`IImage` que devolve ponteiro onde o widget espera dimensões) e não para dados de estilo ausentes; a conclusão da seção 51 ("provável consequência do `widgets.mif` ausente") fica, portanto, **em aberto**.
+- Pendente: descobrir quem grava `0x2F0006A0` no widget `0x30201350` (o `ZWHEEL_LLE_WATCH` do endereço do campo ainda não foi apontado para o offset certo).
+
+## 53. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

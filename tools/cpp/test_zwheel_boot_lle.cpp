@@ -557,6 +557,23 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             uc_mem_write(uc, r0 + 0x10u, nx, 8);
         }
     }
+    if (pc == 0x1133E7F6u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        // rotina de borda do widget: antes de desenhar o 1o lado; mostra o retangulo calculado
+        // (sp+0x10), o bloco de estilo (sp+0x20..0x30) e o retangulo base (sp+0x44..)
+        u32 spv = 0, r4v = 0, r5v = 0, r6v = 0, r7v = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_reg_read(uc, UC_ARM_REG_R5, &r5v);
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6v);
+        uc_reg_read(uc, UC_ARM_REG_R7, &r7v);
+        u8 blk[0x70] = {0};
+        uc_mem_read(uc, spv, blk, sizeof(blk));
+        std::printf("    [style] r4=%08x r5=%08x r6=%08x r7=%08x\n      sp+10:", r4v, r5v, r6v, r7v);
+        for (int i = 0x10; i < 0x30; ++i) std::printf(" %02x", blk[i]);
+        std::printf("\n      sp+30:");
+        for (int i = 0x30; i < 0x70; ++i) std::printf(" %02x", blk[i]);
+        std::printf("\n");
+    }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
     }
