@@ -305,7 +305,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Com isso, a classe mais pedida e ausente passa a ser `0x01039989` (12 pedidos, vinda do fabricante `0x103E20F5` da família `0x0102F679..681`), além de `0x01035156` (typeface) e `0x0106C411` (HID). O módulo XIP `qcsans_ttf` não atende `0x01035156` nem `0x01039989` (é tentado antes do stub).
 - Ainda 0 pixels e `IDisplay` sem chamadas de desenho (`0:4 1:3 16:1 18:3 19:3`).
 
-## 32. Próximos passos naturais
+## 32. O que é `0x01039989`
+
+- O fabricante `0x103E20F5` (família `0x0102F679..681`) faz, para cada CLSID, `obj = IShell::CreateInstance(0x01039989)`, `QueryInterface(obj, 0x0101EB0B, &p)` e chama `p->vtbl[3](tabela, tamanho, 0)`, onde `tabela` e `tamanho` são dados embutidos em APPS (`0x10FF889C`/`0x1918`, `0x10FEFA0C`, `0x10FEFB60`…, um par por CLSID). Pelo desenho é o carregamento de uma fonte a partir de dados da ROM; chamo de "motor de fontes" só como hipótese de trabalho.
+- `0x01039989` também aparece como **IID** aceito por um `QueryInterface` de APPS em `0x10987CE0` (junto com `0x0101EB0B` e `0x0102D080`), ou seja, o mesmo id é usado como classe e como interface; não achei o construtor dela em tabela nenhuma de APPS nem no pacote.
+- Com `ZWHEEL_LLE_NULL_FONT=1` (objeto nulo) o fabricante devolve sucesso, então ele não é mais o bloqueio; mas o caminho de pintura continua sem chamar `IDisplay` (`0:4 1:3 16:1 18:3 19:3`), e o canvas continua com 0 pixels.
+- Fica em aberto: qual evento ou chamada faz o RootForm repintar. Os 380 disparos de timer e os 400 métodos do form (esse número é o teto da medição `[form-vt]`, não do boot) não levam a `DrawText`/`FillRect`/`Update`.
+
+## 33. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
