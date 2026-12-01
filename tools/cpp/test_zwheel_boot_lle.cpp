@@ -491,6 +491,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     std::printf("    [CreateInstance] clsid=0x%08x ppObj=0x%08x\n", r1, r2);
                 }
                 const u32 clsid = r1;
+                // AEE: *ppObj sai NULL quando a criacao falha. Sem isso, um
+                // ponteiro velho do slot do chamador sobrevive e o applet usa
+                // objeto errado (provoca chamada de slot com assinatura trocada).
+                poke(r2, 0);
                 if (h->clsids_seen.size() < 200) h->clsids_seen.push_back(clsid);
 #if ZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR
                 if (clsid == 0x01001002u) { poke(r2, IFMGR_OBJ); out = 0; break; }
@@ -1544,6 +1548,36 @@ int main() {
                 }
             }
         }
+        // Experimento: varre slots da vtable do RootForm com (form, 0x700) para
+        // achar o método de pintura do RMUI. Falhas são esperadas (assinatura
+        // diferente) e apenas contadas.
+        if (std::getenv("ZWHEEL_LLE_VT_SWEEP")) {
+            u32 form = 0;
+            if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x24, &form, 4);
+            u32 vt = 0;
+            if (form) uc_mem_read(uc, form, &vt, 4);
+            std::printf("    [sweep] form=0x%08x vt=0x%08x\n", form, vt);
+            for (u32 slot = 3; slot <= 24 && vt; ++slot) {
+                u32 fn = 0;
+                if (uc_mem_read(uc, vt + slot * 4u, &fn, 4) != UC_ERR_OK || !fn) continue;
+                const int before = h.draws;
+                const u32 rc = call_guest(&h, fn, form, 0x700u, 0, 0);
+                std::printf("    [sweep] slot=%2u fn=0x%08x rc=0x%08x draws+%d frames=%d\n",
+                            slot, fn, rc, h.draws - before, h.frames);
+            }
+            // Segunda passada: (form, IDisplay) — assinatura de pintura.
+            for (u32 slot = 3; slot <= 9 && vt; ++slot) {
+                u32 fn = 0;
+                if (uc_mem_read(uc, vt + slot * 4u, &fn, 4) != UC_ERR_OK || !fn) continue;
+                const int before = h.draws;
+                const u32 rc = call_guest(&h, fn, form, IDISP_OBJ, 0, 0);
+                if (rc != 0xfffffffe || h.draws != before) {
+                    std::printf("    [sweep-disp] slot=%2u fn=0x%08x rc=0x%08x draws+%d frames=%d\n",
+                                slot, fn, rc, h.draws - before, h.frames);
+                }
+            }
+        }
+
         // Experimento: eventos OEM 0x7B0C/0x7B0D/0x7B10 são repassados pelo applet
         // ao objeto em pApplet+0x2c (ICM, slot 3 da vtable). Se a ativação do RMUI
         // depende do MCP/ICM, isso deve aparecer aqui.
@@ -1637,6 +1671,30 @@ int main() {
                           "pApplet+0x24 guarda o RootForm (0x01028e51): held=0x%08x criado=0x%08x",
                           held, root_obj);
             check(root_obj != 0 && held == root_obj, "applet-root", msg);
+
+            // Mapa da vtable do RootForm: slots de código apontando para os
+            // módulos de ROM (forms.mod 0x1042xxxx, widgets.mod 0x1134/0x1135).
+            if (root_obj) {
+                u32 vt = 0;
+                uc_mem_read(uc, root_obj, &vt, 4);
+                int code_slots = 0;
+                std::string map;
+                for (u32 s2 = 0; s2 < 32 && vt; ++s2) {
+                    u32 fn = 0;
+                    if (uc_mem_read(uc, vt + s2 * 4u, &fn, 4) != UC_ERR_OK) break;
+                    const bool is_code = (fn >= 0x10425ed4u && fn < 0x1042a400u) ||
+                                         (fn >= 0x11339580u && fn < 0x11360000u);
+                    if (is_code) {
+                        ++code_slots;
+                        char b[32];
+                        std::snprintf(b, sizeof(b), " %u:0x%08x", s2, fn);
+                        map += b;
+                    }
+                }
+                std::snprintf(msg, sizeof(msg), "vtable 0x%08x com %d slots de codigo de ROM:%s",
+                              vt, code_slots, map.c_str());
+                check(code_slots >= 7, "form-vtable", msg);
+            }
 
             if (!root_obj) {
                 std::snprintf(msg, sizeof(msg), "RootForm (0x01028e51) nao foi criado");
