@@ -6,7 +6,7 @@
 //   1. Mapeia os PT_LOAD de nand/1.1.2_APPS.bin e varre o diretório ConstFile
 //      ROMFS (VA 0x11424b9c..0x11424e64, 24 B por descritor).
 //   2. Executa o AEEMod_Load real de cada extensão XIP embutida
-//      (forms, widgets, isql, icontrols, imenu, framewidget, qcsans_ttf) e lê
+//      (forms, widgets, isql, icontrols, imenu, framewidget, qcsans_ttf, btfe) e lê
 //      o ponteiro de IModule::CreateInstance em vtbl+8 de cada módulo.
 //   3. Fornece apenas o que NÃO está no binário (o "shell" L4/BREW): IShell,
 //      IDisplay, IFileMgr/IFile, IHeap, IFont, IBitmap, IEnv, ISignalCBFactory,
@@ -1903,7 +1903,7 @@ int main() {
     }
 
     // ---------------- módulos XIP reais do firmware ----------------
-    const char* kXip[] = {"forms", "widgets", "isql", "icontrols", "imenu", "framewidget", "qcsans_ttf"};
+    const char* kXip[] = {"forms", "widgets", "isql", "icontrols", "imenu", "framewidget", "qcsans_ttf", "btfe"};
     int xip_found = 0;
     for (const char* stem : kXip) {
         // O diretório do .mod nem sempre repete o nome (qcsans_ttf vive em
@@ -1946,7 +1946,7 @@ int main() {
         }
         h.mods.push_back(m);
     }
-    check(xip_found == 7, "romfs-constfile", "7 modulos XIP embutidos (forms/widgets/isql/icontrols/imenu/framewidget/qcsans_ttf)");
+    check(xip_found == 8, "romfs-constfile", "8 modulos XIP embutidos (forms/widgets/isql/icontrols/imenu/framewidget/qcsans_ttf/btfe)");
 
     // Instancia classes nativas de ROM: prova que os módulos XIP estão vivos.
     {

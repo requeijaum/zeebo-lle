@@ -327,7 +327,16 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - A classe `0x01035156` não é do módulo `qcsans_ttf`: o `CreateInstance` dele só reconhece `0x0103FB4B`, `0x0103FB4C` e `0x0105A1F8` (lido dos literais de `0x10BEE650`), e o próprio módulo (`0x10BEE260`) e outro código de APPS (`0x10E0B4D8`) a **consomem**, pedindo-a ao shell. Não encontrei o construtor dela em nenhuma tabela de APPS nem no pacote.
 - Conclusão: o caminho de texto depende de uma classe de sistema (typeface TrueType) cuja implementação ainda não localizei. Sem ela não há objeto de fonte, o evento `0x7B0A/2` falha e nenhum texto é desenhado. A próxima etapa é achar essa implementação (provavelmente em APPS, registrada por um mecanismo diferente das três tabelas conhecidas) ou fornecer uma classe nativa mínima.
 
-## 35. Próximos passos naturais
+## 35. O typeface vem do módulo `btfe`, que também é XIP
+
+- Strings de APPS (`fs:/mod/btfe/btfe.mod`, `fs:/mif/btfe.mif`, `BTFE BrewDC::UpdateGlyphDib: …`, `BREW Truetype Font Extension`) mostram que a extensão TrueType se chama **btfe** e que `qcsans_ttf` é só o módulo de dados de fonte que ela usa. O `btfe.mod` também está no ConstFile do `1.1.2_APPS.bin` (XIP, prefixo de 8 bytes), mas a lista de módulos da bancada tinha só 7.
+- Com `btfe` na lista (`AEEMod_Load` real: `code=0x10A19F80`, `CreateInstance=0x10A52F4D`, `rc=0`) o gate `romfs-constfile` passa a exigir **8** módulos XIP, e:
+  - `0x01035156` (typeface) e `0x01039989` deixam de cair no stub e o título deixa de logar `Unable to create instance of TrueType TYPEFACE` e `SendEvent to get Tectoy Font failed`;
+  - `IFont::MeasureText` do harness cai de 900 para 10 chamadas (o layout passa a medir pelas fontes reais).
+- Novo pedido ao stub: **`0x010551D0`** (5 vezes), além de `0x0106C411` (HID). `widgets.mif` continua ausente (`0x01028E26` falha sem `ZWHEEL_LLE_FAKE_MIF=1`).
+- Ainda 0 pixels e `IDisplay` sem desenho (`0:4 1:3 16:1 18:3 19:3`): a próxima falta é a classe `0x010551D0`.
+
+## 36. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
