@@ -425,29 +425,41 @@ static std::string norm_vfs(const std::string& raw) {
 // ---------------------------------------------------------------------------
 struct BarHit { u32 off = 0, size = 0; bool ok = false; };
 
-static BarHit bar_lookup(const std::vector<u8>& b, u32 res_id) {
+// Arquivo de recursos BREW (.brf/.bar, versao 0x11). Cabecalho: +8 = offset da tabela de
+// faixas, +6 = numero de faixas, +16 = offset da tabela de offsets, +20 = numero de recursos.
+// Faixa (8 bytes): {u16 tipo, u16 id inicial, u16 extra, u16 indice}; cobre os ids
+// [id, id+extra] com indices consecutivos a partir de `indice`. A tabela de offsets tem
+// 1 u32 por recurso; o tamanho e a distancia ate o proximo offset (o ultimo vai ate o
+// fim declarado em +28). Strings sao UTF-16LE com BOM FFFE; imagens: u16 tam do MIME +
+// MIME + dados.
+static BarHit bar_lookup(const std::vector<u8>& b, u32 res_id, int want_type = 0) {
     BarHit hit;
     if (b.size() < 0x20) return hit;
-    const u32 magic_hi = b[0] | (b[1] << 8);
-    if (magic_hi != 0x0011u) return hit;
     auto rd16 = [&](size_t o) -> u32 { return static_cast<u32>(b[o] | (b[o + 1] << 8)); };
     auto rd32 = [&](size_t o) -> u32 {
         return static_cast<u32>(b[o]) | (static_cast<u32>(b[o + 1]) << 8) |
                (static_cast<u32>(b[o + 2]) << 16) | (static_cast<u32>(b[o + 3]) << 24);
     };
+    if (rd16(0) != 0x0011u) return hit;
     const u32 reg_cnt = rd16(6);
     const u32 reg_off = rd32(8);
     const u32 idx_off = rd32(16);
     const u32 idx_cnt = rd32(20);
-    if (reg_off + reg_cnt * 8u > b.size() || idx_off + idx_cnt * 8u > b.size()) return hit;
+    const u32 data_end = std::min<u32>(rd32(28), static_cast<u32>(b.size()));
+    if (reg_off + reg_cnt * 8ull > b.size() || idx_off + idx_cnt * 4ull > b.size()) return hit;
     for (u32 i = 0; i < reg_cnt; ++i) {
-        const u32 id  = rd16(reg_off + i * 8u + 2);
-        const u32 ent = rd16(reg_off + i * 8u + 6);
-        if (id != res_id || ent >= idx_cnt) continue;
-        const u32 off = rd32(idx_off + ent * 8u);
-        const u32 sz  = rd32(idx_off + ent * 8u + 4);
-        if (off >= b.size() || off + sz > b.size()) continue;
-        hit.off = off; hit.size = sz; hit.ok = true;
+        const u32 type  = rd16(reg_off + i * 8u);
+        const u32 first = rd16(reg_off + i * 8u + 2);
+        const u32 extra = rd16(reg_off + i * 8u + 4);
+        const u32 ent   = rd16(reg_off + i * 8u + 6);
+        if (res_id < first || res_id > first + extra) continue;
+        if (want_type && type != static_cast<u32>(want_type)) continue;
+        const u32 idx = ent + (res_id - first);
+        if (idx >= idx_cnt) continue;
+        const u32 off = rd32(idx_off + idx * 4u);
+        const u32 end = idx + 1 < idx_cnt ? rd32(idx_off + (idx + 1) * 4u) : data_end;
+        if (off >= b.size() || end < off || end > b.size()) continue;
+        hit.off = off; hit.size = end - off; hit.ok = true;
         return hit;
     }
     return hit;
@@ -928,9 +940,57 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
-            if (slot == 17) {   // LoadResString(this, pszBase=r1, nResID=r2, AECHAR* buf=r3, nSize=[sp])
-                if (r3) { const u16 nul = 0; uc_mem_write(uc, r3, &nul, 2); }
+            if (slot == 17) {   // LoadResString(this, pszResFile=r1, nResID=r2, AECHAR* buf=r3, nSize=[sp])
+                // Devolve o tamanho em bytes da string (sem o NUL) ou 0 se nao existe.
+                u32 nsize = 0;
+                uc_mem_read(uc, sp, &nsize, 4);
+                const std::string raw = read_cstr(uc, r1);
+                auto it = h->vfs.find(norm_vfs(raw));
                 out = 0;
+                if (it != h->vfs.end()) {
+                    const BarHit hit = bar_lookup(it->second, r2, 1);
+                    if (hit.ok && hit.size >= 2 && it->second[hit.off] == 0xff && it->second[hit.off + 1] == 0xfe) {
+                        const u32 bytes = (hit.size - 2u) & ~1u;
+                        if (r3 && nsize >= 2) {
+                            const u32 n = std::min<u32>(bytes, (nsize - 2u) & ~1u);
+                            uc_mem_write(uc, r3, it->second.data() + hit.off + 2, n);
+                            const u16 nul = 0;
+                            uc_mem_write(uc, r3 + n, &nul, 2);
+                            out = n;
+                        } else {
+                            out = bytes;   // so consulta o tamanho
+                        }
+                    }
+                }
+                if (g_verbose) std::printf("    [LoadResString] '%s' id=%u -> %u B\n", raw.c_str(), r2, out);
+                break;
+            }
+            if (slot == 41) {   // LoadResDataEx(this, pszResFile=r1, nResID=r2, ResType=r3, pBuf=[sp], pnSize=[sp+4])
+                u32 sw2[2] = {0, 0};
+                uc_mem_read(uc, sp, sw2, 8);
+                const std::string raw = read_cstr(uc, r1);
+                auto it = h->vfs.find(norm_vfs(raw));
+                out = 0;
+                if (sw2[1]) { const u32 z0 = 0; uc_mem_write(uc, sw2[1], &z0, 4); }
+                if (it != h->vfs.end()) {
+                    const BarHit hit = bar_lookup(it->second, r2, static_cast<int>(r3));
+                    if (hit.ok && sw2[0] == 0xffffffffu) {
+                        // pBuf == -1: so consulta o tamanho (o titulo aloca e chama LoadResString).
+                        // Para string, o tamanho em bytes com NUL e o do recurso (o BOM vira NUL).
+                        if (sw2[1]) uc_mem_write(uc, sw2[1], &hit.size, 4);
+                        out = 1;
+                    } else if (hit.ok) {
+                        const u32 dst = alloc_heap(h, hit.size + 4u);
+                        if (dst) {
+                            uc_mem_write(uc, dst, it->second.data() + hit.off, hit.size);
+                            const u32 z0 = 0;
+                            uc_mem_write(uc, dst + hit.size, &z0, 4);
+                            out = dst;
+                            if (sw2[1]) uc_mem_write(uc, sw2[1], &hit.size, 4);
+                        }
+                    }
+                }
+                if (g_verbose) std::printf("    [LoadResDataEx] '%s' id=%u type=%u -> 0x%08x\n", raw.c_str(), r2, r3, out);
                 break;
             }
             if (slot == 18) {   // LoadResData(this, pszResFile=r1, nResID=r2, ResType=r3)

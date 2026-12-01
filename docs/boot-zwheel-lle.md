@@ -289,7 +289,16 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Experimento `ZWHEEL_LLE_NULL_FONT=1`: responde `0x01039989` com o objeto nulo do harness (todo método devolve SUCCESS). O construtor passa a devolver `rc=0` (com o próprio objeto nulo), mas `IDisplay` continua sem desenho (`0:4 1:3 16:1 18:3 19:3`) e o canvas segue com 0 pixels. Portanto isso não é o que falta para pintar, e fica atrás de variável de ambiente.
 - Stubs restantes: `0x01035156` (TrueType typeface) e `0x0106C411` (HID).
 
-## 30. Próximos passos naturais
+## 30. Recursos `.brf`: formato e `LoadResString`/`LoadResDataEx`
+
+- Os logs do título (`LoadResStringEx fail for ID (%d)`, `Unable to launch z-pad intructions form: 6`) vinham de strings de recurso não carregadas. `IShell` slot 41 = `LoadResDataEx(file, id, type, pBuf, pnSize)` (com `pBuf == -1` só consulta o tamanho) e slot 17 = `LoadResString(file, id, buf, nSize)`; o título chama primeiro o 41 para saber o tamanho, aloca e chama o 17.
+- Formato do arquivo de recursos (`.brf`/`.bar`, versão `0x11`), medido em `tectoy_pt.brf`: cabeçalho com `+6` = número de faixas, `+8` = offset da tabela de faixas, `+16` = offset da tabela de offsets, `+20` = número de recursos, `+28` = fim dos dados. Faixa de 8 bytes `{u16 tipo, u16 id inicial, u16 extra, u16 índice}` cobre os ids `[id, id+extra]` com índices consecutivos; a tabela de offsets tem **um `u32` por recurso** (o tamanho é a distância até o próximo offset). Tipo 1 = string (UTF-16LE com BOM `FFFE`), tipo 6 = imagem (`u16` tamanho do MIME, MIME, dados).
+- O `bar_lookup` anterior assumia entradas de índice de 8 bytes (offset+tamanho) e comparava o id no campo errado; foi reescrito com o formato acima e o gate `bar-resdata` (`aeecontrols.bar`, id 4, 1818 B, `image/bmp`) continua passando.
+- Efeito: os erros de z-pad desaparecem; chamadas ao RootForm 302 → 400, eventos 39 → 57.
+- Nova falha: o callback do `Resume` lê memória não mapeada em `widgets.mod+0x113580D6`, uma rotina de layout de texto que percorre uma string de trás para frente com comprimento lixo (`0x52C0C76D`, que parece não inicializado). Origem do comprimento ainda não identificada.
+- Ainda 0 pixels; `IDisplay` sem desenho.
+
+## 31. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
