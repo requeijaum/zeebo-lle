@@ -521,7 +521,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `AddChild` (`0x113411B3`) não força relayout. Falta saber qual chamada do forms/widgets deveria propagar o extent do raiz ao formulário novo (candidatas: um `SetExtent` do formulário no `Show` ou um relayout pendente por `ISHELL_Resume`/timer que o harness não entrega). O `[form-show]` mostra que `+0x74/+0x76` do `RootForm` são 0 (origem, não tamanho; o retângulo de tela é lido por `GetClipRect` e já vale 640x480).
 - Pendente: ver o que o forms (`0x10429…`) faz ao empilhar um formulário (`Push`) e se a rotina de `Show` do formulário chama `SetExtent`; testar chamar `SetExtent(formulário, 640x480)` na mão, no harness, depois do `AddChild` do raiz, para ver se o texto longo e os botões aparecem.
 
-## 63. Próximos passos naturais
+## 63. Experimentos de extent que não resolveram (código descartado)
+
+- Forçar `0x0 -> 640x480` no `SetExtent` do contêiner `0x01028E19` (`0x1134B08C`, no momento da chamada do título): os contêineres passam a ter 640x480, mas os widgets de texto do mesmo painel continuam com largura negativa (-70/-63/-20) e nenhum texto novo é desenhado (`draws` +4). A largura negativa não vem só do pai `0x01028E19`: o pai real do painel é o contêiner `0x01028E3F` (`0x301AE128`), adicionado ao raiz (`0x01028E51`, 640x480) por `0x10429113`, e esse contêiner nunca recebe `SetExtent`.
+- Chamar `vtbl[7]` do objeto adicionado ao raiz não é `SetExtent` para a interface do formulário (devolve `0x11341695`, que retorna um ponteiro: parece `QueryInterface`/`GetWidget`), e `vtbl[7]` do objeto base de `0x01028E3F` (`0x1134118F`) não passou pelo `SetExtent` de widget (`0x1135C060`). Faltou identificar qual slot é `SetExtent` de `0x01028E3F`.
+- Chamar o guest de dentro de um hook de código derruba o Unicorn (`core dumped`); chamadas adiadas para o retorno de `call_guest` de profundidade 0 funcionam. Todo esse código foi descartado; o que resta são só os rastreadores da seção 62.
+- Próximo passo concreto: desmontar a vtable de `0x01028E3F` (ler os ponteiros em `[0x301AE128]`) para achar o slot de `SetExtent` (o que chama `0x1135C060`), e testá-lo com o adiamento acima.
+
+## 64. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
