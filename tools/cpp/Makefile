@@ -1216,7 +1216,8 @@ test-zwheel-parsers-lle: test_zwheel_parsers_lle
 # HandleEvent(EVT_APP_START). Exit 77 (SKIP) sem firmware/título.
 # FreeType e opcional (texto com tectoy.ttf no harness do boot da Z-Wheel)
 ZW_FT_CFLAGS := $(shell pkg-config --exists freetype2 2>/dev/null && echo -DZEEBO_HAVE_FREETYPE=1 $$(pkg-config --cflags freetype2))
-ZW_FT_LIBS := $(shell pkg-config --exists freetype2 2>/dev/null && pkg-config --libs freetype2)
+ZW_FT_LIBS := $(shell pkg-config --exists freetype2 2>/dev/null && pkg-config --libs freetype2) $(shell pkg-config --exists libpng 2>/dev/null && pkg-config --libs libpng)
+ZW_FT_CFLAGS += $(shell pkg-config --exists libpng 2>/dev/null && echo -DZEEBO_HAVE_LIBPNG=1 $$(pkg-config --cflags libpng))
 
 test_zwheel_boot_lle: test_zwheel_boot_lle.cpp
 	$(CXX) $(CXXFLAGS) $(ZW_FT_CFLAGS) -o $@ test_zwheel_boot_lle.cpp -lunicorn $(ZW_FT_LIBS)

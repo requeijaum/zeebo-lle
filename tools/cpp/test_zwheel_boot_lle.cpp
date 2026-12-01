@@ -42,6 +42,9 @@
 
 #include <unicorn/unicorn.h>
 #include "font8x12.h"
+#ifdef ZEEBO_HAVE_LIBPNG
+#include <png.h>
+#endif
 #ifdef ZEEBO_HAVE_FREETYPE
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -278,6 +281,7 @@ struct Harness {
     u32 prev_pc = 0;
     int avf_log = 0;
     u32 img_pfn = 0, img_user = 0, img_obj = 0;
+    std::map<u32, std::vector<u8>> img_png;   // objeto IImage -> bytes PNG do recurso
     std::map<u32, std::pair<int, int>> img_dims;   // objeto IImage -> tamanho do PNG do .brf
     std::map<u32, std::string> img_paths;   // objeto IImage -> caminho pedido a LoadImage
     int spin_log = 0, spin_n = 0, list_n = 0, cw_n = 0, tx_n = 0;
@@ -512,7 +516,7 @@ static std::string norm_vfs(const std::string& raw);
 
 // Procura o recurso de imagem (tipo 6: u16 tamanho do MIME, MIME, dados) com o id dado num .brf do VFS;
 // se for PNG, devolve largura e altura do IHDR. Nao decodifica os pixels.
-static bool brf_png_dims(const Harness* h, const std::string& raw, u32 rid, int& w, int& hgt) {
+static bool brf_png_dims(const Harness* h, const std::string& raw, u32 rid, int& w, int& hgt, std::vector<u8>* png = nullptr) {
     std::string base = norm_vfs(raw);
     std::vector<std::string> files = {base};
     const size_t sl = base.rfind('/');
@@ -538,6 +542,7 @@ static bool brf_png_dims(const Harness* h, const std::string& raw, u32 rid, int&
             if (po + 24 > e || d[po] != 0x89 || d[po + 1] != 'P') continue;
             w = static_cast<int>(u32at(po + 16) >> 24 | (u32at(po + 16) >> 8 & 0xff00u) | (u32at(po + 16) << 8 & 0xff0000u) | (u32at(po + 16) << 24));
             hgt = static_cast<int>(u32at(po + 20) >> 24 | (u32at(po + 20) >> 8 & 0xff00u) | (u32at(po + 20) << 8 & 0xff0000u) | (u32at(po + 20) << 24));
+            if (png) png->assign(d.begin() + static_cast<std::ptrdiff_t>(po), d.begin() + static_cast<std::ptrdiff_t>(e));
             return true;
         }
     }
@@ -562,6 +567,23 @@ static bool ft_ready(const Harness* h) {
     FT_Set_Pixel_Sizes(g_ft.face, 0, static_cast<FT_UInt>(g_ft.px));
     g_ft.ok = true;
     return true;
+}
+#endif
+
+#ifdef ZEEBO_HAVE_LIBPNG
+// Decodifica um PNG (RGBA 8 bits) com a API simplificada do libpng.
+static bool png_decode_rgba(const std::vector<u8>& data, int& w, int& hgt, std::vector<u8>& rgba) {
+    png_image im;
+    std::memset(&im, 0, sizeof(im));
+    im.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_memory(&im, data.data(), data.size())) return false;
+    im.format = PNG_FORMAT_RGBA;
+    w = static_cast<int>(im.width);
+    hgt = static_cast<int>(im.height);
+    rgba.assign(PNG_IMAGE_SIZE(im), 0);
+    const bool ok = png_image_finish_read(&im, nullptr, rgba.data(), 0, nullptr) != 0;
+    png_image_free(&im);
+    return ok;
 }
 #endif
 
@@ -1613,7 +1635,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     uc_mem_write(uc, obj, &vt, 4);
                     h->img_paths[obj] = raw;
                     int pw = 0, ph = 0;
-                    if (raw.size() > 4 && raw.compare(raw.size() - 4, 4, ".brf") == 0 && brf_png_dims(h, raw, r2, pw, ph)) {
+                    if (raw.size() > 4 && raw.compare(raw.size() - 4, 4, ".brf") == 0 && brf_png_dims(h, raw, r2, pw, ph, &h->img_png[obj])) {
                         h->img_dims[obj] = {pw, ph};
                         if (g_verbose) std::printf("    [LoadImage] id %u e PNG %dx%d\n", r2, pw, ph);
                     }
@@ -2083,6 +2105,34 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
+#ifdef ZEEBO_HAVE_LIBPNG
+            if (slot == 3 && !std::getenv("ZWHEEL_LLE_NO_PNG_DRAW") && h->img_png.count(r0)) {
+                // DrawFrame de uma imagem PNG dos recursos: decodifica uma vez e mistura (alfa) no framebuffer.
+                static std::map<u32, std::pair<std::pair<int, int>, std::vector<u8>>> cache;
+                auto& c = cache[r0];
+                if (c.second.empty() && !png_decode_rgba(h->img_png[r0], c.first.first, c.first.second, c.second)) c.second.assign(1, 0);
+                if (c.second.size() > 1) {
+                    const int pw = c.first.first, ph = c.first.second, dx = static_cast<int>(r2), dy = static_cast<int>(r3);
+                    ++h->draws;
+                    for (int yy = 0; yy < ph; ++yy)
+                        for (int xx = 0; xx < pw; ++xx) {
+                            const int px = dx + xx, py = dy + yy;
+                            if (px < h->clip_x0 || py < h->clip_y0 || px >= h->clip_x1 || py >= h->clip_y1) continue;
+                            if (px < 0 || py < 0 || px >= Harness::kFbW || py >= Harness::kFbH) continue;
+                            const u8* q = &c.second[(static_cast<size_t>(yy) * pw + xx) * 4];
+                            const int a = q[3];
+                            if (!a) continue;
+                            u16& d = h->fb[static_cast<size_t>(py) * Harness::kFbW + px];
+                            const int dr = ((d >> 11) & 31) << 3, dg = ((d >> 5) & 63) << 2, db = (d & 31) << 3;
+                            const int r = (q[0] * a + dr * (255 - a)) / 255, g = (q[1] * a + dg * (255 - a)) / 255, b = (q[2] * a + db * (255 - a)) / 255;
+                            d = static_cast<u16>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+                        }
+                    if (g_verbose) std::printf("    [PNG] DrawFrame %dx%d em (%d,%d) (update #%d)\n", pw, ph, dx, dy, h->frames);
+                }
+                out = 0;
+                break;
+            }
+#endif
             if (slot == 3 && !std::getenv("ZWHEEL_LLE_NO_GIF_DRAW")) {
                 // DrawFrame(this, nFrame=r1 (-1 = atual), x=r2, y=r3) no IDisplay escolhido por
                 // SetParm(8, IDisplay): decodifica o GIF de abertura (1 quadro) e copia ao framebuffer.

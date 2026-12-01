@@ -570,7 +570,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - **FreeType opcional.** Com `pkg-config freetype2` o `Makefile` define `ZEEBO_HAVE_FREETYPE` e o harness rasteriza com `tectoy.ttf` do VFS (anti-aliasing, avanço hintado, corpo 21 px; `ZWHEEL_LLE_FONT_PX` muda o corpo e `ZWHEEL_LLE_BITMAP_FONT=1` volta à fonte bitmap). Sem FreeType continua a fonte bitmap 8x12. A fonte não entra no repositório (está só no pacote).
 - Resultado (`Update` 285): as linhas quebram em fronteira de palavra (`Como controlar seu` / `Zeebo usando o controle` / `Dragon:`, `Para navegar e` / `selecionar itens na tela,` …) sem repetição; sobram letras cortadas por 1 a 2 px nas bordas (avanço) e texto branco sobre cinza (falta o painel PNG de fundo e o tema `theme.bar`).
 
-## 70. Próximos passos naturais
+## 70. A tela de instruções do Z-Pad inteira: painel e imagem PNG
+
+- O `DrawFrame` (slot 3 do `IImage`) de um objeto vindo de `LoadResImage` de um `.brf` agora decodifica o PNG do recurso com libpng (API simplificada, RGBA 8 bits, uma vez por objeto) e mistura com alfa no framebuffer em `(x, y)`, respeitando o recorte; `ZWHEEL_LLE_NO_PNG_DRAW=1` desliga. O `Makefile` liga libpng só se `pkg-config libpng` existir (`ZEEBO_HAVE_LIBPNG`); sem ela segue sem imagens.
+- No `Update` 285 desenham-se, nesta ordem: `5029` 39x25 em `(100, 23)` (o logotipo "z" do canto), `5008` 576x313 em `(32, 100)` (o painel escuro com fumaça azul) e `5050` 282x269 em `(42, 110)` (a foto do controle Dragon com cabo, direcional, duas alavancas e quatro botões). O texto longo fica à direita em `x = 330`, ou seja, imediatamente depois da foto (42 + 282 = 324), o que confirma o layout lido da lógica do título.
+- Descrição por modelo de visão do quadro: painel `x 33..607, y 101..411`, texto branco sobre o painel escuro (contraste alto), barra de rolagem em `x 586..597` com contorno vermelho. Falta: as letras de borda ainda ficam cortadas por 1 a 2 px (arredondamento do avanço), o tema `theme.bar` (cores/estilo dos widgets) e o painel/barra desenhados pela extensão de widgets em vez de por `DrawRect`.
+- `PASS draws=1574 timers=197 textos=24 eventos=57`. As imagens são arte proprietária: a captura não entra no repositório; reproduzir com `ZWHEEL_LLE_DUMP_UPDATE=285:/caminho/q.ppm`.
+
+## 71. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
