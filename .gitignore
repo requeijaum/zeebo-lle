@@ -98,3 +98,7 @@ tools/cpp/gpu/*_smoke
 !tools/cpp/gpu/*_smoke.cpp
 tools/cpp/qdsp5/*_test
 !tools/cpp/qdsp5/*_test.cpp
+
+# TripleOxygen 1.1.2 RAM/regs dumps (raw, large, regenerable from the URL).
+# The extracted RAM images have no file extension, so ignore the whole dir.
+dump/
