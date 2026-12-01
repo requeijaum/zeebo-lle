@@ -406,7 +406,18 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Correção: o histograma de chamadas ao RootForm da seção 41 e o `[form-vt]` casam só pelo `pc` igual ao ponteiro de método; funções de arquivo do título (`tectoy+0x42D70..0x42E28`: abre, lê tamanho e dados de um `IFile`) também aparecem nele. Os slots 24/26/28/29 atribuídos ao RootForm são, em parte, leituras de arquivo e não chamadas à vtable do formulário. A conclusão de que o título não chama método de pintura do RootForm continua válida, mas os números por slot devem ser lidos com essa ressalva.
 - O `ZWHEEL_LLE_DRAW_SWEEP` com `0x01028E3F` mostrou que o slot 5 do contêiner da barra é `AddChild` (assinatura `(this, filho, posição, args)`), não `Draw`; varrer slots com `(this, canvas, 0, 0)` altera o estado e não serve para achar o desenho.
 
-## 46. Próximos passos naturais
+## 46. Primeiro desenho real: a repintura do contêiner raiz roda
+
+Três defeitos do harness impediam o contêiner raiz dos widgets de pintar:
+
+- **`ISHELL` slot 11 tem duas formas.** O contêiner raiz agenda a repintura com `shell->vtbl[11](shell, 0, &cb)`, onde `cb` é um ponteiro de heap para um `AEECallback` (`cb+0x10` = função `0x11351759`, `cb+0x14` = o contêiner). O harness só conhecia `SetTimer(ms, pfn, user)` e registrava o endereço do `cb` como se fosse código. Agora, com `r2` em heap (`0x30000000..0x33FFFFFF`), ele lê `pfn`/`user` de `cb+0x10/+0x14` (`ZWHEEL_LLE_NO_TIMEREX=1` desliga). O timer `0x11351759` passa a aparecer na lista (`x86 (0ms)`).
+- **Slot 22 do `IDisplay`.** A repintura (`0x11351758`) chama `display->vtbl[0x58/4]` e pula o quadro se ele devolver 0 (`beq 0x1135181e`). O stub devolvia 0 para slots desconhecidos; agora o slot 22 devolve 1 (`ZWHEEL_LLE_DISPLAY_S22_ZERO=1` volta ao antigo).
+- **Numeração do `IDisplay`.** Os widgets usam o índice "SDK+1", não "SDK+2": `DrawRect` = 5 (`r1` = retângulo, `r2` = `RGB_NONE` `0xFFFFFFFF`, `r3` = cor de preenchimento), `Update` = 7 (uma chamada por repintura, 269 no boot), `SetClipRect` = 18, `GetClipRect` = 19. O stub trata os slots 5..19 como 6..20 (e o slot 4 com `r1` pequeno como `DrawText`); `ZWHEEL_LLE_DISPLAY_NOSHIFT=1` volta ao mapeamento antigo. O gate `framebuffer-sink` passou a chamar os slots 18 (recorte) e 5 (`DrawRect`) do firmware. Os contadores de `INFO:display-slots` mostram o slot cru.
+- **Extent do contêiner raiz.** `ZWHEEL_LLE_ROOT_EXTENT=1` grava 640x480 em `+0x10/+0x14` do contêiner raiz na primeira invalidação (experimento: o extent chega 0 e a invalidação sai por largura 0, `0x113514D0`); com o resto corrigido, o boot padrão já pinta sem essa variável.
+
+Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel(s), 269 frame(s) via IDisplay::Update`, `PASS` (`draws=1368 timers=183 eventos=61`). O `.ppm` (`ZWHEEL_LLE_DUMP_PPM=<caminho>`) mostra só o retângulo vermelho do autoteste do sink sobre fundo preto: os desenhos dos widgets são preenchimentos pretos (`r3 = 0`), e nenhum texto/imagem chega ao framebuffer (`textos=0`; `IFont` slot 3 e `IDisplay` `BitBlt` não são chamados). `INFO:canvas` (0 pixels em `0x34000000`) e o framebuffer do harness são buffers diferentes: o primeiro ainda não é alimentado.
+
+## 47. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

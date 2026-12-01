@@ -520,6 +520,56 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
 
     // ---------------- AEEHelperFuncs ----------------
     if (pc == H_MALLOC_1 || pc == H_MALLOC_2 || pc == H_MALLOC_3) { finish(alloc_heap(h, r0 & 0x7fffffffu)); return; }
+    if ((pc == 0x113412B4u || pc == 0x1134F158u || pc == 0x1135B9A8u) && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_INVAL")) {
+        u32 fl = 0;
+        uc_mem_read(uc, r0 + 0xecu, &fl, 4);
+        u32 o14 = 0, o18 = 0;
+        uc_mem_read(uc, r0 + 0x14u, &o14, 4);
+        uc_mem_read(uc, r0 + 0x18u, &o18, 4);
+        std::printf("      [inval-chain] fn=0x%08x this=0x%08x flags=0x%08x lr=0x%08x [+0x14]=0x%08x [+0x18]=0x%08x\n", pc, r0, fl, lr, o14, o18);
+        if (o18 > 0x30000000u && o18 < 0x31000000u) {
+            u32 vt = 0, f3 = 0;
+            uc_mem_read(uc, o18, &vt, 4);
+            uc_mem_read(uc, vt + 12, &f3, 4);
+            std::printf("      [inval-chain]   dono=0x%08x vt=0x%08x vt[3]=0x%08x\n", o18, vt, f3);
+        }
+    }
+    if (pc == 0x11351448u && std::getenv("ZWHEEL_LLE_ROOT_EXTENT")) {
+        // Experimento: o contêiner raiz nunca recebe extent (+0x10/+0x14 = 0), e a invalidacao
+        // sai por largura 0. Da a ele o tamanho da tela.
+        u32 ex[2] = {0, 0};
+        uc_mem_read(uc, r0 + 0x10u, ex, 8);
+        if (ex[0] == 0 && ex[1] == 0) {
+            const u32 nx[2] = {640u, 480u};
+            uc_mem_write(uc, r0 + 0x10u, nx, 8);
+        }
+    }
+    if (pc == 0x113514CAu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_INVAL")) {   // raiz: apos acumular o retangulo sujo
+        u32 r4v = 0, a24 = 0, a28 = 0, a2c = 0, rw = 0, rh = 0;
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_mem_read(uc, r4v + 0x124u, &a24, 4);
+        uc_mem_read(uc, r4v + 0x128u, &a28, 4);
+        uc_mem_read(uc, r4v + 0xacu, &a2c, 4);
+        uc_mem_read(uc, r4v + 0x120u, &rw, 4);
+        std::printf("      [inval-raiz] this=0x%08x [+0x124]=0x%08x [+0x128]=0x%08x [+0xac]=0x%08x [+0x120]=0x%08x\n", r4v, a24, a28, a2c, rw);
+        (void)rh;
+    }
+    if (pc == 0x1135153Eu && g_verbose) {   // raiz agenda o redesenho: shell->vtbl[11](shell, 0, &cb)
+        u32 r4v = 0, r3v = 0, fnv = 0, usv = 0;
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_reg_read(uc, UC_ARM_REG_R3, &r3v);
+        uc_mem_read(uc, r2 + 0x10u, &fnv, 4);
+        uc_mem_read(uc, r2 + 0x14u, &usv, 4);
+        std::printf("    [raiz-agenda] shell=0x%08x fn_slot=0x%08x r1=%u r2(cb)=0x%08x cb+0x10=0x%08x cb+0x14=0x%08x\n", r0, r4v, r1, r2, fnv, usv);
+        (void)r3v;
+    }
+    if (pc == 0x1135BF9Au && g_verbose) {   // invalidacao: pai->vtbl[3](pai, widget, &rect, 0)
+        u32 r4v = 0;
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        u32 fl = 0;
+        uc_mem_read(uc, r0 + 0xecu, &fl, 4);
+        std::printf("    [invalidate] pai=0x%08x fn=0x%08x widget=0x%08x rect@0x%08x lr=0x%08x flags_pai=0x%08x\n", r0, r4v, r1, r2, lr, fl);
+    }
     if (g_cov_hi && pc >= g_cov_lo && pc < g_cov_hi) g_cov.insert(pc);
     if (pc == H_FREE_1 || pc == H_FREE_2) { finish(0); return; }
     // Chamadas ao SO por instrucao indefinida (`udf #0xfa55` em 0x11166E90 e, depois de
@@ -767,8 +817,17 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     }
 
     const int fam  = static_cast<int>(idx / kStride);
-    const u32 slot = idx % kStride;
-    if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(slot)];
+    const u32 raw_slot = idx % kStride;
+    // Os widgets (forms/widgets/btfe, que usam o IDisplay do firmware) indexam um a menos que o
+    // mapeamento "SDK+2" do stub: DrawRect = 5 (r2 = RGB_NONE, r3 = preenchimento), Update = 7
+    // (uma chamada por repintura), SetClipRect = 18, GetClipRect = 19. Os slots 5..19 sao tratados
+    // como 6..20 e o slot 4 com r1 pequeno (fonte) como DrawText. ZWHEEL_LLE_DISPLAY_NOSHIFT=1
+    // volta ao mapeamento antigo. Os contadores de INFO usam o slot cru.
+    const u32 slot = (fam == F_IDISPLAY && !std::getenv("ZWHEEL_LLE_DISPLAY_NOSHIFT"))
+                         ? ((raw_slot >= 5 && raw_slot <= 19) ? raw_slot + 1u
+                            : (raw_slot == 4 && r1 < 0x1000u) ? 5u : raw_slot)
+                         : raw_slot;
+    if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(raw_slot)];
     if (fam == F_IBITMAP) ++h->bmp_slots[static_cast<int>(slot)];
     {   // sentinela: a vtable dos objetos nativos nao pode ser apagada por ninguem
         static bool warned = false;
@@ -1119,6 +1178,16 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 break;
             }
             if (slot == 11) {   // SetTimer(this, dwMsecs=r1, pfn=r2, pUser=r3)
+                // Forma SetTimerEx(this, ms, AEECallback*): o contêiner raiz dos widgets passa um
+                // ponteiro de heap em r2 (o callback fica em cb+0x10 = pfn, cb+0x14 = dado).
+                if (r2 >= 0x30000000u && r2 < 0x34000000u && !std::getenv("ZWHEEL_LLE_NO_TIMEREX")) {
+                    u32 cbw[2] = {0, 0};
+                    uc_mem_read(uc, r2 + 0x10u, cbw, 8);
+                    if (g_verbose) std::printf("    [SetTimerEx] ms=%u cb=0x%08x pfn=0x%08x user=0x%08x\n", r1, r2, cbw[0], cbw[1]);
+                    if (cbw[0]) h->timers.push_back({r1, cbw[0], cbw[1]});
+                    out = 0;
+                    break;
+                }
                 h->timers.push_back({r1, r2, r3});
                 out = 0;
                 break;
@@ -1182,6 +1251,20 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             // deslocamento verificado em IShell). Clip = 19/20, DrawText = 5,
             // DrawRect = 6, BitBlt = 7, Update = 8, GetDeviceBitmap = 17.
             if (slot <= 1) { out = 1; break; }
+            if ((slot == 5 || slot == 7 || slot == 18 || slot == 19) && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_DISP")) {
+                static int shc[32] = {0};
+                if (shc[slot]++ < 4) std::printf("    [IDisplay s%u] r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", slot, r1, r2, r3, lr);
+            }
+            if (slot >= 21 && g_verbose) {
+                static int sh = 0;
+                if (sh++ < 6) std::printf("    [IDisplay s%u] r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", slot, r0, r1, r2, r3, lr);
+            }
+            if (slot == 22 && !std::getenv("ZWHEEL_LLE_DISPLAY_S22_ZERO")) {
+                // 0x11351758 (repintura do contêiner raiz): se o slot 0x58 do IDisplay devolve 0
+                // o quadro e pulado (`beq 0x1135181e`). Verdadeiro = display pronto para desenhar.
+                out = 1;
+                break;
+            }
             if (slot == 2) {   // QueryInterface: so o proprio IDisplay (IID desconhecido -> ECLASSNOTSUPPORT)
                 if (g_verbose) std::printf("    [IDisplay QI] iid=0x%08x lr=0x%08x\n", r1, lr);
                 if (std::getenv("ZWHEEL_LLE_DISPLAY_QI_SELF")) { poke(r2, IDISP_OBJ); out = 0; }
@@ -2987,16 +3070,16 @@ int main() {
 
         // ---- sink de desenho: prova que o framebuffer responde a IDisplay ----
         // Desenha um retângulo pelo MESMO caminho que o firmware usaria (trampolim
-        // de IDisplay slot 6, DrawRect) e confere o pixel no framebuffer.
+        // de IDisplay slot 5, DrawRect no indice do firmware) e confere o pixel no framebuffer.
         {
             const u32 rect_va = 0x2e0ff000u;
             const int16_t rc2[4] = {10, 20, 100, 50};
             uc_mem_write(uc, rect_va, rc2, 8);
             const u32 before_px = static_cast<u32>(h.pixels_written);
             // Reset de recorte pelo próprio caminho do firmware: SetClipRect(NULL).
-            const u32 tramp_clip = TRAMP_BASE + (fam_base(F_IDISPLAY) + 19u) * 4u;
+            const u32 tramp_clip = TRAMP_BASE + (fam_base(F_IDISPLAY) + 18u) * 4u;
             call_guest(&h, tramp_clip, IDISP_OBJ, 0, 0, 0);
-            const u32 tramp = TRAMP_BASE + (fam_base(F_IDISPLAY) + 6u) * 4u;
+            const u32 tramp = TRAMP_BASE + (fam_base(F_IDISPLAY) + 5u) * 4u;
             call_guest(&h, tramp, IDISP_OBJ, rect_va, 0, 0xF800u);
             const u16 got = h.fb[static_cast<size_t>(20) * Harness::kFbW + 10];
             char msg[220];
@@ -3173,7 +3256,8 @@ int main() {
             }
 
             if (std::getenv("ZWHEEL_LLE_DUMP_PPM")) {
-                const char* out_path = "/tmp/zwheel_frame.ppm";
+                const char* dv = std::getenv("ZWHEEL_LLE_DUMP_PPM");
+                const char* out_path = (dv && dv[0] && std::strcmp(dv, "1") != 0) ? dv : "/tmp/zwheel_frame.ppm";
                 if (FILE* f = std::fopen(out_path, "wb")) {
                     std::fprintf(f, "P6\n%d %d\n255\n", Harness::kFbW, Harness::kFbH);
                     for (u16 px : h.fb) {
