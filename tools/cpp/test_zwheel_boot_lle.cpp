@@ -843,7 +843,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     u32 ctor = 0;
                     // Duas regioes com o mesmo formato de registro: classes de
                     // sistema (0x10C3A018) e classes de midia (0x113CD9F8).
-                    const u32 regions[2][2] = {{0x10c3a018u, 0x10c3a800u}, {0x113cd9f8u, 0x113cdb80u}};
+                    // 3a regiao (0x10E24068: 0x0102F67B/0x0102F67C com o mesmo ctor 0x103E20F5).
+                    const u32 regions[3][2] = {{0x10c3a018u, 0x10c3a800u}, {0x113cd9f8u, 0x113cdb80u}, {0x10e23c08u, 0x10e24400u}};
                     for (const auto& rg : regions) {
                         for (u32 a = rg[0]; a < rg[1] && !ctor; a += 16u) {
                             u32 rec[4] = {0, 0, 0, 0};
@@ -908,6 +909,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     }
                 }
                 ++h->unhandled_clsids;
+                // Experimento: classe de fonte 0x01039989 (pedida pelo fabrica 0x103E20F5 de
+                // 0x0102F679..681) como objeto nulo (todo metodo devolve SUCCESS).
+                if (clsid == 0x01039989u && std::getenv("ZWHEEL_LLE_NULL_FONT")) {
+                    poke(r2, IMED_OBJ);
+                    out = 0;
+                    break;
+                }
                 if (g_verbose) std::printf("    [STUB-CLASS] 0x%08x\n", clsid);
                 ++h->stub_classes[clsid];
                 std::printf("    [stub-caller] clsid=0x%08x lr=0x%08x ppObj=0x%08x\n", clsid, lr, r2);

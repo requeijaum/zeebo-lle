@@ -282,7 +282,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Efeito medido: chamadas ao RootForm 84 → 300, eventos 19 → 39, `IShell` slot 19 ×3, slot 41 ×12; a bancada continua em ~1,8 s.
 - Ainda 0 pixels e `IDisplay` inalterado (`0:4 1:3 16:1 18:3 19:3`). Pedidos que ainda caem no stub: `0x0102F67C` (×4, chamador `tectoy.mod+0x74FA4`), `0x01035156` e `0x0106C411`. A primeira chamada do ICM ainda termina em exceção em `0x1041C310`; a segunda funciona.
 
-## 29. Próximos passos naturais
+## 29. Terceira região de classes: família `0x0102F679..0x0102F681` e `0x01039989`
+
+- `0x0102F67C` não é classe de módulo: está numa terceira tabela de registros `{clsid, 9, 0, ctor}` em **`0x10E24068`** (note: alinhada a 8, não a 16), com 11 CLSIDs (`0x0102F679..681`, `0x01030852/3`) todos com o mesmo construtor `0x103E20F5`, que é um `switch` por CLSID (código de `tectoy_ui_utils.c` pede a família 4 vezes). O harness agora varre também essa região (`0x10E23C08..`).
+- O construtor pede ao shell a classe `0x01039989` (`lr=0x103E21E1`) e devolve `ECLASSNOTSUPPORT` (3) quando ela falta. `0x01039989` não aparece como registro de construtor em APPS nem em nenhum arquivo do pacote Infuse (varredura de 2778 arquivos: só um falso positivo dentro de um `.mp3`); em APPS só aparece em listas de CLSIDs, de modo que não sei qual módulo a implementa.
+- Experimento `ZWHEEL_LLE_NULL_FONT=1`: responde `0x01039989` com o objeto nulo do harness (todo método devolve SUCCESS). O construtor passa a devolver `rc=0` (com o próprio objeto nulo), mas `IDisplay` continua sem desenho (`0:4 1:3 16:1 18:3 19:3`) e o canvas segue com 0 pixels. Portanto isso não é o que falta para pintar, e fica atrás de variável de ambiente.
+- Stubs restantes: `0x01035156` (TrueType typeface) e `0x0106C411` (HID).
+
+## 30. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
