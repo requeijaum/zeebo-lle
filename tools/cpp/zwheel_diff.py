@@ -48,6 +48,20 @@ def main(argv):
     if not diff:
         print("  (nenhum)")
 
+    la, lb = a.get("ci_log", []), b.get("ci_log", [])
+    if la or lb:
+        first = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), None)
+        print(f"\nCreateInstance: {len(la)} x {len(lb)} chamadas")
+        if first is None:
+            print(f"  sequencias iguais ate {min(len(la), len(lb))}")
+        else:
+            print(f"  primeira divergencia no indice {first}:")
+            for k in range(max(0, first - 2), min(max(len(la), len(lb)), first + 3)):
+                xa = la[k] if k < len(la) else None
+                xb = lb[k] if k < len(lb) else None
+                mark = " " if xa == xb else ">"
+                print(f"   {mark} #{k} A={xa} B={xb}")
+
     ma, mb = set(a.get("missed", [])), set(b.get("missed", []))
     if ma != mb:
         print(f"\nausentes so em A: {sorted(ma - mb)}")

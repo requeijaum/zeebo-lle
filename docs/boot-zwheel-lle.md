@@ -121,11 +121,13 @@ O harness passava o `ppObj` do chamador a todos os módulos na busca, então ess
 Consequência medida: o applet repassa os eventos OEM `0x7B0C`, `0x7B0D` e `0x7B10` ao objeto de `pApplet+0x2c` pelo slot 3 da vtable; com o campo nulo o repasse vira `return 1` sem efeito, e nada chega ao despachante de widget.
 A classe que o applet mais pede ao shell é `0x0102FA3E`: **1839 pedidos** entre 22 CLSIDs distintos — é o próximo alvo, porque hoje ela é atendida por um stub.
 
-## 11. Fidelidade do `CreateInstance`: scratch por módulo muda a trajetória
+## 11. Fidelidade do `CreateInstance`: scratch por módulo é o padrão
 
-Com `ZWHEEL_LLE_PROBE_PPOBJ=1` o harness dá a cada módulo um `ppObj` próprio e só copia o objeto para o chamador quando o módulo devolve `rc=0` com ponteiro — a semântica correta.
-Efeito medido: o boot diverge. O applet deixa de pedir o ICM e `HandleEvent(EVT_APP_START)` passa a **faltar** em `widgets.mod 0x11344CB0`, escrevendo em endereço igual ao código do evento (`0x800`, `0x100`, `0x104`, `0x101`) — ou seja, o despachante de widget recebe o evento onde esperava um ponteiro.
-Por isso o modo correto fica atrás de variável de ambiente: o default continua o histórico (verde) até esse caminho ser entendido.
+Como módulo que não implementa a classe grava `NULL` no `ppObj` recebido, a busca agora dá a cada módulo um scratch próprio e só copia o objeto para o chamador quando o módulo devolve `rc=0` com ponteiro — o comportamento do shell real.
+O scratch é **por profundidade** (16 slots em `0x2f003000`): o `CreateInstance` de um módulo pode chamar outro `CreateInstance`, e com um único scratch o valor de dentro sobrescrevia o de fora.
+Esse era exatamente o defeito que fazia o boot divergir: a vtable do form saía com outro conteúdo, o applet criava três widgets a menos, não pedia o ICM e `EVT_APP_START` faltava em `widgets.mod 0x11344CB0` escrevendo em endereço igual ao código do evento.
+Com o scratch por profundidade as duas trajetórias ficaram **idênticas**: 41 objetos, 1908 chamadas de `CreateInstance`, ICM pedido 1×, mesma sequência até o fim.
+`ZWHEEL_LLE_LEGACY_PPOBJ=1` reproduz o comportamento antigo, para comparação.
 
 ## 12. Vtable do form raiz: 20 slots de código de ROM
 
@@ -147,7 +149,8 @@ criados: 41 x 38
 pedidos: 0x01011810 A=1 B=0 | 0x01028e13 A=3 B=2 | 0x01028e3c A=4 B=2
 ```
 
-Conclusão do diff: no modo com `ppObj` por módulo o applet monta **três widgets a menos e não pede o ICM**. A causa não está nem na assinatura do módulo (nenhum devolve `rc!=0` com objeto) nem no endereço do scratch (testado fora do stack, mesmo resultado). Hipótese aberta: o módulo escreve mais que quatro bytes no `ppObj` que recebe, e no modo antigo esse efeito caía em memória do applet.
+O diff também registra a sequência de `CreateInstance` (`clsid`, `rc`, objeto gerado, ponteiro do heap), o que localiza a divergência na chamada exata: no defeito antigo, tudo era igual por **1903 chamadas** e a diferença aparecia na criação do `RootForm`.
+Investigar com esse diff foi o que revelou que o problema era scratch compartilhado entre sondas aninhadas, não comportamento do firmware.
 
 ## 14. Bloqueio atual medido: quem pinta é o shell, não o applet
 

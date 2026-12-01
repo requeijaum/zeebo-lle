@@ -237,7 +237,12 @@ struct Harness {
     int icm_writes = 0;
     int fa3e_log = 0;
     int mod_rc_log = 0;
+    int probe_depth = 0;           // aninhamento das sondas por modulo
+    u32 probe_va = 0;              // faixa vigiada durante a sonda por modulo
+    std::map<u32, int> probe_writes;   // offset -> quantas escritas
     std::map<u32, u32> clsid_calls;   // CLSID -> quantas vezes o applet pediu
+    struct CiRec { u32 clsid, rc, obj, heap; };
+    std::vector<CiRec> ci_log;        // sequencia de CreateInstance (para diff)
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
     std::vector<std::string> missed;
@@ -513,17 +518,26 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     // Cada módulo recebe um ppObj PRÓPRIO (scratch): módulo que não
                     // implementa a classe escreve NULL no ppObj, e passar o do
                     // chamador fazia esse NULL apagar o slot do applet.
-                    // Módulo que não implementa a classe escreve NULL no ppObj.
-                    // Com ZWHEEL_LLE_PROBE_PPOBJ cada módulo recebe um scratch
-                    // próprio (semântica correta), mas isso muda a trajetória do
-                    // boot do tectoy — medido, ainda não adotado como default.
-                    const bool use_probe = std::getenv("ZWHEEL_LLE_PROBE_PPOBJ") != nullptr;
-                    const u32 probe = 0x2f003000u;   // pagina de trampolins, livre do stack do guest
+                    // Módulo que não implementa a classe escreve NULL no ppObj que
+                    // recebe, então a busca usa um scratch por módulo (e por
+                    // profundidade) e só copia para o chamador no sucesso — é o
+                    // comportamento do shell real. ZWHEEL_LLE_LEGACY_PPOBJ=1 volta
+                    // ao comportamento antigo (passar o ppObj do chamador).
+                    const bool use_probe = std::getenv("ZWHEEL_LLE_LEGACY_PPOBJ") == nullptr;
+                    // Um scratch por profundidade: o CreateInstance de um modulo pode
+                    // chamar outro CreateInstance, e um scratch unico fazia o valor de
+                    // dentro sobrescrever o de fora.
+                    const u32 probe = 0x2f003000u + 16u * static_cast<u32>(h->probe_depth % 16);
+                    if (use_probe) ++h->probe_depth;   // pagina de trampolins, livre do stack do guest
                     for (const auto& m : h->mods) {
                         if (!m.p_module || !m.ci_fn) continue;
                         const u32 zero0 = 0;
                         u32 out_va = r2;
-                        if (use_probe) { uc_mem_write(uc, probe, &zero0, 4); out_va = probe; }
+                        if (use_probe) {
+                            uc_mem_write(uc, probe, &zero0, 4);
+                            out_va = probe;
+                            h->probe_va = probe;
+                        }
                         const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, out_va);
                         u32 got = 0;
                         uc_mem_read(uc, out_va, &got, 4);
@@ -532,6 +546,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                             std::printf("    [mod-rc] %s clsid=0x%08x rc=0x%08x obj=0x%08x\n",
                                         m.stem.c_str(), clsid, rc, got);
                         }
+                        h->probe_va = 0;
                         if (rc == 0 && got) {
                             poke(r2, got);
                             u32 ovt = 0;
@@ -544,6 +559,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                             break;
                         }
                     }
+                    if (use_probe) --h->probe_depth;
 #endif
                     if (xok) break;
                 }
@@ -1001,6 +1017,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         }
     }
 
+    if (fam == F_ISHELL && slot == 2 && h->ci_log.size() < 2000) {
+        u32 produced = 0;
+        if (r2) uc_mem_read(uc, r2, &produced, 4);
+        h->ci_log.push_back({r1, out, produced, h->heap_cur});
+    }
     uc_reg_write(uc, UC_ARM_REG_R0, &out);
     uc_reg_write(uc, UC_ARM_REG_PC, &lr);
     (void)fam_vtbl;
@@ -1067,6 +1088,10 @@ static void hook_mmio_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, 
 // Loga escritas na faixa vigiada (o objeto do form) com PC e offset.
 static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t value, void* ud) {
     auto* h = static_cast<Harness*>(ud);
+    // Escritas no ppObj da sonda: revela se o modulo escreve mais que 4 bytes.
+    if (h->probe_va && addr >= h->probe_va && addr < h->probe_va + 16u) {
+        ++h->probe_writes[static_cast<u32>(addr - h->probe_va)];
+    }
     // O applet guarda o widget/form ativo em pApplet+0x3580: qualquer escrita ali
     // revela quem elege o form ativo.
     if (h->p_applet && addr >= h->p_applet + 0x28u && addr < h->p_applet + 0x30u) {
@@ -1824,6 +1849,18 @@ int main() {
             }
             u32 top_cls = 0, top_n = 0;
             for (const auto& [c, n] : h.clsid_calls) if (n > top_n) { top_n = n; top_cls = c; }
+            if (!h.probe_writes.empty()) {
+                std::string w;
+                for (const auto& [off, n] : h.probe_writes) {
+                    char b[24];
+                    std::snprintf(b, sizeof(b), " +%u:%d", off, n);
+                    w += b;
+                }
+                std::printf("INFO:probe-writes — escritas no ppObj da sonda:%s\n", w.c_str());
+            } else {
+                std::printf("INFO:probe-writes — nenhuma escrita observada no ppObj da sonda "
+                            "(modo default nao usa sonda)\n");
+            }
             std::printf("INFO:shell-classes — classe mais pedida ao shell: 0x%08x (%u pedidos); "
                         "%zu CLSIDs distintos\n", top_cls, top_n, h.clsid_calls.size());
         }
@@ -1954,7 +1991,13 @@ int main() {
                         std::fprintf(jf, "%s\"0x%08x\": %u", first ? "" : ", ", cl, n);
                         first = false;
                     }
-                    std::fprintf(jf, "},\n  \"missed\": [");
+                    std::fprintf(jf, "},\n  \"ci_log\": [");
+                    for (size_t i = 0; i < h.ci_log.size(); ++i) {
+                        std::fprintf(jf, "%s[\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\"]",
+                                     i ? ", " : "", h.ci_log[i].clsid, h.ci_log[i].rc,
+                                     h.ci_log[i].obj, h.ci_log[i].heap);
+                    }
+                    std::fprintf(jf, "],\n  \"missed\": [");
                     for (size_t i = 0; i < h.missed.size(); ++i) {
                         std::fprintf(jf, "%s\"%s\"", i ? ", " : "", h.missed[i].c_str());
                     }
