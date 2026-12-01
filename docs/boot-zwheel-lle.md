@@ -159,7 +159,15 @@ A única ocorrência de `str Rx,[Ry,#0x580]` no arquivo (`+0x82844`) está **den
 Instrumentação `[form-vt]` (hook de código nos 20 ponteiros da vtable do `RootForm`) mede: o applet chama **zero** métodos do form durante todo o boot e a bateria de eventos (`INFO:form-dispatch`).
 Ou seja, o form é inerte: o applet o cria, guarda em `pApplet+0x24` e nunca o aciona. O `RootForm::slot3` é só um thunk que tail-chama o callback de `form+0xc` com `form+0x10`, sem entregar o evento.
 
-## 15. Bloqueio atual medido: quem pinta é o shell, não o applet
+## 15. `ZEEBOMCP`: objeto real, 12 métodos, nenhum chamado
+
+O `ZEEBOMCP` criado pelo applet é um objeto de APPS com 12 slots de código na vtable: `0:0x11085C5F 1:0x11085C71 2:0x11085C91 3:0x110860F1 4:0x1108622B 5:0x11086343 6:0x110863FD 7:0x11086467` (e `31..34` em `0x10C66xxx`, tipicamente `AddRef`/`Release`/`QueryInterface`).
+Hook nos 12 ponteiros mede **zero** chamadas do applet ao MCP em todo o boot (`INFO:mcp-dispatch`) — o objeto é criado e abandonado, igual ao form.
+Dirigir o MCP na mão (`ZWHEEL_LLE_DRIVE_MCP=1`) mostra a assinatura: slots 0–2 devolvem `0`/`1`, e slots 3–7 faltam por **leitura não mapeada dentro de getters internos de APPS** (`0x11086144`, `0x11086262`, `0x11085EB2`, `0x11085FD6`).
+O slot 3 (`0x110860F0`) recebe `(this, AEEApplet*)`, aloca dois blocos de `0x80`, e chama `IShell::CreateInstance` (slot 2 da vtable de shell) por um veneer — mas antes depende de um singleton de APPS obtido em `0x11130294` → veneer → `0x10D469AB`, que devolve um ponteiro inválido no nosso ambiente.
+Esse é o próximo ponto a atacar: prover os singletons internos de APPS que o shell real inicializa.
+
+## 16. Bloqueio atual medido: quem pinta é o shell, não o applet
 
 O applet chega ao estado inicial, conversa com o `IDisplay` do shell (dois `SetClipRect`/`GetClipRect`) e para aí: **zero** chamadas de desenho.
 Não é um evento faltando. A varredura `ZWHEEL_LLE_EVT_SWEEP=1` dispara `HandleEvent` para todo `AEEEvent` de `0x00..0x30` e de `0x100..0x130` (com `wParam` 0 e 23), bombeando os timers entre cada um, e nenhum produz desenho.
@@ -167,7 +175,7 @@ O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele
 Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
 Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
 
-## 16. Próximos passos naturais
+## 17. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

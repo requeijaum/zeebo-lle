@@ -240,6 +240,9 @@ struct Harness {
     std::vector<u32> form_vt_fns;  // entradas de codigo da vtable do RootForm
     std::vector<u32> form_vt_slots;
     int form_vt_hits = 0;
+    std::vector<u32> mcp_vt_fns;   // idem para o ZEEBOMCP (objeto OEM)
+    std::vector<u32> mcp_vt_slots;
+    int mcp_vt_hits = 0;
     int probe_depth = 0;           // aninhamento das sondas por modulo
     u32 probe_va = 0;              // faixa vigiada durante a sonda por modulo
     std::map<u32, int> probe_writes;   // offset -> quantas escritas
@@ -431,6 +434,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     auto poke = [&](u32 va, u32 v) {
         if (va >= 0x2e000000u && va < 0x32000000u) uc_mem_write(uc, va, &v, 4);
     };
+
+    // Chamadas da vtable do ZEEBOMCP: mostra se o applet usa o objeto OEM.
+    for (size_t i = 0; i < h->mcp_vt_fns.size(); ++i) {
+        if (h->mcp_vt_fns[i] == pc) {
+            if (h->mcp_vt_hits < 60) {
+                ++h->mcp_vt_hits;
+                std::printf("    [mcp-vt] slot=%u pc=0x%08x lr=0x%08x r1=0x%08x r2=0x%08x\n",
+                            h->mcp_vt_slots[i], pc, lr, r1, r2);
+            }
+            break;
+        }
+    }
 
     // Chamadas da vtable do RootForm: mostra quais metodos o applet aciona.
     for (size_t i = 0; i < h->form_vt_fns.size(); ++i) {
@@ -1568,6 +1583,25 @@ int main() {
                                          (fn >= 0x11339580u && fn < 0x11360000u);
                     if (is_code) { h.form_vt_fns.push_back(fn); h.form_vt_slots.push_back(s0); }
                 }
+                // Mesmo mapeamento para o ZEEBOMCP, se existir.
+                for (const auto& c : h.created) {
+                    if (c.clsid != 0x01006c05u || !c.vt) continue;
+                    for (u32 s0 = 0; s0 < 48; ++s0) {
+                        u32 fn = 0;
+                        if (uc_mem_read(uc, c.vt + s0 * 4u, &fn, 4) != UC_ERR_OK) break;
+                        if (fn >= 0x10a00000u && fn < 0x11430000u) {
+                            h.mcp_vt_fns.push_back(fn);
+                            h.mcp_vt_slots.push_back(s0);
+                        }
+                    }
+                }
+                if (g_verbose) {
+                    std::printf("    [mcp-vt] objeto clsid=0x01006c05, %zu slot(s) de codigo em APPS\n",
+                                h.mcp_vt_fns.size());
+                    for (size_t i = 0; i < h.mcp_vt_fns.size() && i < 12; ++i) {
+                        std::printf("       slot=%u fn=0x%08x\n", h.mcp_vt_slots[i], h.mcp_vt_fns[i]);
+                    }
+                }
                 h.watch_lo = held_form;
                 h.watch_hi = held_form + 0x400u;
                 uc_hook hk_w;
@@ -1621,6 +1655,27 @@ int main() {
                 }
             }
         }
+        // Experimento: dirigir o ZEEBOMCP. O applet cria o objeto e nunca o chama;
+        // se for ele quem elege o form ativo (pApplet+0x3580), algum slot faz isso.
+        if (std::getenv("ZWHEEL_LLE_DRIVE_MCP") && !h.mcp_vt_fns.empty()) {
+            u32 mcp = 0;
+            for (const auto& c : h.created) if (c.clsid == 0x01006c05u && c.obj) mcp = c.obj;
+            u32 before_active = 0;
+            if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x3580u, &before_active, 4);
+            std::printf("    [drive-mcp] mcp=0x%08x applet=0x%08x active_antes=0x%08x\n",
+                        mcp, h.p_applet, before_active);
+            for (size_t i = 0; i < h.mcp_vt_fns.size(); ++i) {
+                const u32 slot = h.mcp_vt_slots[i];
+                if (slot > 12) continue;   // 31..34 sao AddRef/Release/QueryInterface
+                const int before = h.draws;
+                const u32 rc = call_guest(&h, h.mcp_vt_fns[i], mcp, h.p_applet, 0, 0);
+                u32 active = 0;
+                if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x3580u, &active, 4);
+                std::printf("    [drive-mcp] slot=%u fn=0x%08x rc=0x%08x draws+%d active=0x%08x\n",
+                            slot, h.mcp_vt_fns[i], rc, h.draws - before, active);
+            }
+        }
+
         // Experimento: varre slots da vtable do RootForm com (form, 0x700) para
         // achar o método de pintura do RMUI. Falhas são esperadas (assinatura
         // diferente) e apenas contadas.
@@ -1893,6 +1948,8 @@ int main() {
             for (const auto& [c, n] : h.clsid_calls) if (n > top_n) { top_n = n; top_cls = c; }
             std::printf("INFO:form-dispatch — applet chamou %d metodo(s) da vtable do RootForm "
                         "durante boot + bateria de eventos\n", h.form_vt_hits);
+            std::printf("INFO:mcp-dispatch — applet chamou %d metodo(s) da vtable do ZEEBOMCP "
+                        "(%zu slot(s) de codigo mapeados)\n", h.mcp_vt_hits, h.mcp_vt_fns.size());
             if (!h.probe_writes.empty()) {
                 std::string w;
                 for (const auto& [off, n] : h.probe_writes) {
