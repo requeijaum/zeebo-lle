@@ -378,7 +378,15 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - O applet aciona o RootForm só pelos slots 0, 1, 3, 4, 5, 6 (`r1=1`, `r2` = o próprio ponteiro do slot) e 7 (via forms) e 24/26/28/29 (widgets, `tectoy+0x42DB0..0x42E14`). Não há slot de pintura chamado pelo título.
 - Hipótese ainda sem verificação: a pintura da Z-Wheel é feita pelo próprio `tectoy.mod` sobre a superfície `pApplet+0x2060` (a bancada já observa leituras ali) e não pelos widgets; isso explicaria 0 pixels mesmo com widgets e fontes de pé. O próximo teste é procurar em `tectoy.mod` quem escreve nessa superfície (`+0xA8` pixels, `+0xB8/+0xBC/+0xC0` largura/altura/pitch).
 
-## 42. Próximos passos naturais
+## 42. A Z-Wheel pinta por GL/EGL; a cobertura mostra o que roda
+
+- `ZWHEEL_LLE_COV=lo:hi` registra os PCs distintos executados na faixa e imprime `INFO:cobertura` com os trechos contíguos. É a ferramenta para saber quais funções de um módulo o boot alcança.
+- Superfície do título (`pApplet+0x2060`, ctor `0x160652FC..0x16065444`, `640x480`, pitch `0x500`, pixels em `0x34000000`): só o ctor executa; nenhum outro método da região `0x16064000..0x16068000` roda. Os strings do módulo (`eglGetDisplay failed.`, `eglInitialize failed.`, `eglChooseConfig failed.`, `eglCreateContext failed, Error %d.`, `eglMakeCurrent failed.`, `eglSwapIntervalOES`, `Error rendering stage!`) mostram que o desenho da Z-Wheel é um renderizador GL/EGL, não 2D por `IDisplay`/`IBitmap`. Isso é coerente com `gl=0` e com nenhuma chamada de desenho no `IDisplay`.
+- A função em `0x16033CD4` (frame de `0x2C` bytes; chama `0x16078338(IShell, nome, &obj)` e depois aloca dois blocos de `0x50` bytes em `applet+0x35C8/0x35CC`) executa em parte (`16033CD4-16033D10`, `16033DC8-…`, `160345EC-16034618`), perto dos strings do `eglGetDisplay`. Ainda não confirmei que ela é a inicialização de EGL, nem por que sai cedo.
+- O harness respondia `IGL`/`IEGL` falsos para os CLSIDs `0x0102F679`, `0x0102F681` e `0x01030852`, mas esses três pertencem à família de dados de fonte (seção 29). A interceptação agora só vale com `ZWHEEL_LLE_LEGACY_GL_CLSIDS=1`; sem ela esses ids vão para a tabela de classes de APPS. Nada mudou na bancada (`PASS`, `gl=0`): ninguém os pede no boot atual.
+- Novo no log: `Failure while invoking ICM_GetSSInfo, with error: %d` (`0x16059778`): `tectoy+0x596A0` chama `ICM->vtbl[0x70/4](icm, buf, 0x340)` e recebe erro; o título segue com o valor padrão `0x6E`.
+
+## 43. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

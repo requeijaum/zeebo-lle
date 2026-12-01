@@ -51,6 +51,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <set>
 #include <vector>
 
 using u8  = uint8_t;
@@ -105,6 +106,8 @@ static constexpr u32 AEE_HELPER_TABLE_VA = 0x10a7440cu;
 static constexpr u32 H_MALLOC_1          = 0x10d6f944u;
 static constexpr u32 H_MALLOC_2          = 0x101c00f8u;
 static constexpr u32 H_MALLOC_3          = 0x105d7f1cu;
+static std::set<u32> g_cov;
+static u32 g_cov_lo = 0, g_cov_hi = 0;
 static constexpr u32 H_FREE_1            = 0x11155878u;
 static constexpr u32 H_FREE_2            = 0x105d7e3cu;
 static constexpr u32 H_REALLOC           = 0x10d6f988u;
@@ -517,6 +520,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
 
     // ---------------- AEEHelperFuncs ----------------
     if (pc == H_MALLOC_1 || pc == H_MALLOC_2 || pc == H_MALLOC_3) { finish(alloc_heap(h, r0 & 0x7fffffffu)); return; }
+    if (g_cov_hi && pc >= g_cov_lo && pc < g_cov_hi) g_cov.insert(pc);
     if (pc == H_FREE_1 || pc == H_FREE_2) { finish(0); return; }
     // Chamadas ao SO por instrucao indefinida (`udf #0xfa55` em 0x11166E90 e, depois de
     // `mvn ip,#0xe3`, em 0x11166EAC): sem SO no harness, devolvem 0 (ZWHEEL_LLE_NO_UDF_SYSCALL=1 desliga).
@@ -923,10 +927,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     poke(r2, IFONT_OBJ); out = 0; break;
                 }
                 if (clsid == 0x0102fa3eu || clsid == 0x01041207u) { poke(r2, ISCB_OBJ); out = 0; break; }
-                if (clsid == 0x0102eb51u || clsid == 0x0102f679u || clsid == 0x010127d4u) {
+                if (clsid == 0x0102eb51u || (clsid == 0x0102f679u && std::getenv("ZWHEEL_LLE_LEGACY_GL_CLSIDS")) || clsid == 0x010127d4u) {
                     poke(r2, IGL_OBJ); out = 0; break;
                 }
-                if (clsid == 0x0102eb52u || clsid == 0x01030852u || clsid == 0x0102f681u) {
+                if (clsid == 0x0102eb52u || ((clsid == 0x01030852u || clsid == 0x0102f681u) && std::getenv("ZWHEEL_LLE_LEGACY_GL_CLSIDS"))) {
                     poke(r2, IEGL_OBJ); out = 0; break;
                 }
                 // Tabela de classes do firmware (APPS 0x10C3A020..): registros de 16
@@ -1812,6 +1816,11 @@ static void hook_applet_capture(uc_engine* uc, uint64_t, uint32_t, void* ud) {
 }
 
 int main() {
+    if (const char* cv = std::getenv("ZWHEEL_LLE_COV")) {   // faixa lo:hi de PCs a cobrir
+        char* e = nullptr;
+        g_cov_lo = static_cast<u32>(std::strtoul(cv, &e, 0));
+        g_cov_hi = e && *e == ':' ? static_cast<u32>(std::strtoul(e + 1, nullptr, 0)) : g_cov_lo + 0x1000u;
+    }
     // ---------------- caminhos do material ----------------
     const fs::path here = fs::current_path();
     auto pick = [&](const std::vector<fs::path>& cands) -> fs::path {
@@ -2830,6 +2839,19 @@ int main() {
                 }
                 std::printf("INFO:canvas — %u pixel(s) nao-zero de %zu (primeiro=%u)\n",
                             nz, canvas.size(), first);
+            if (g_cov_hi) {
+                std::printf("INFO:cobertura — %zu PC(s) distintos em 0x%08x..0x%08x; trechos:", g_cov.size(), g_cov_lo, g_cov_hi);
+                u32 a = 0, b = 0;
+                int n = 0;
+                for (u32 x : g_cov) {
+                    if (!a) { a = b = x; continue; }
+                    if (x - b <= 16u) { b = x; continue; }
+                    if (n++ < 80) std::printf(" %x-%x", a, b);
+                    a = b = x;
+                }
+                if (a && n < 80) std::printf(" %x-%x", a, b);
+                std::printf("\n");
+            }
                 if (const char* pr = std::getenv("ZWHEEL_LLE_DUMP_RAW")) {   // bytes crus do canvas
                     if (FILE* pf = std::fopen(pr, "wb")) {
                         std::fwrite(canvas.data(), 1, canvas.size() * sizeof(u16), pf);
