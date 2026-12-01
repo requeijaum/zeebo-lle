@@ -81,7 +81,9 @@ O terceiro mutante é o argumento contra mockar classes de ROM: sem delegar aos 
 `forms.mod` tem o desenhista de form em `0x104296CC` (Thumb). Chamado com `(form, display)` sobre o `RootForm` `0x01028e51` criado nativamente, ele executa até o fim e devolve `0` — portão `form-paint`.
 O que ele faz, lido do próprio código: cria um objeto de desenho com `IShell::CreateInstance(0x01028e13)`, aplica `SetClipRect` (vtable 18) e `GetClipRect` (19), desenha os dois sub-objetos opcionais do form e fecha com `Update`.
 Mapa de campos do form que ele usa, útil para o próximo passo: `form+0x1c` = `IShell`, `form+0x68` = `IDisplay`, `form+0x6c` = retângulo de pintura, `form+0x80+0x30` e `form+0x80+0x3c` = sub-objetos opcionais (fundo/bitmap), `form+0x60..0x6c` = área/utilização.
-Nada é desenhado porque o form está vazio: os widgets existem (`0x01028e2a`, `0x0103bd08`, `0x01028e19`) mas foram criados em outra árvore/proprietário — falta o `AddWidget` do form ativo, que é quem liga a lista de filhos.
+O applet guarda esse form raiz em `pApplet + 0x24` (portão `applet-root`): é o mesmo objeto que o desenhista aceita, então o vínculo applet→form está correto.
+Nada é desenhado porque o form está vazio: os widgets existem (`0x01028e2a`, `0x0103bd08`, `0x01028e19`, `0x0102fe2c`) e estão encadeados entre si (filhos apontados por `+0x14`/`+0x18` para o contêiner `0x0102ec17`), mas **nenhum** aponta para o `RootForm` e nada aponta para ele.
+Falta o attach do form ativo (o `AddWidget` do RMUI), que é quem liga a árvore de widgets ao form que o applet expõe.
 Chamar o mesmo desenhista sobre objetos de `widgets.mod` (`0x01028e35`) não é válido: `+0x1c` não é `IShell` naquele layout, e a leitura falha. O desenhista é de `forms.mod` e só aceita objetos de `forms.mod`.
 
 ## 7. Bloqueio atual medido: quem pinta é o shell, não o applet
@@ -94,6 +96,6 @@ Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não
 
 ## 8. Próximos passos naturais
 
-1. Descobrir o `AddWidget` de `forms.mod` e ligar os widgets criados ao `RootForm` para que `form-paint` passe a produzir desenho real.
+1. Descobrir o `AddWidget` de `forms.mod` (ou o caminho de attach usado pelo próprio applet) e ligar o contêiner `0x0102ec17` ao `RootForm` em `pApplet+0x24`, para que `form-paint` passe a produzir desenho real.
 2. Ligar `IDisplay::DrawText`/`BitBlt` ao rasterizador para capturar o primeiro frame (o applet já desenha; falta o sink).
 3. Levar este harness para dentro de `zeebo_lle_main` como estágio de boot do AppMgr, substituindo o caminho HLE atual do shell 274755.

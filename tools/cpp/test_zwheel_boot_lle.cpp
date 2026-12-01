@@ -1282,19 +1282,24 @@ int main() {
                 }
             }
         }
-        // Experimento: chamar o desenhista de form de forms.mod (+0x3800) com o
-        // form raiz e o IDisplay do shell, para descobrir se a árvore pinta e
-        // quem segura o estado de pintura. Somente com ZWHEEL_LLE_FORCE_PAINT=1.
-        // Portão form-paint: o desenhista de form de forms.mod (+0x3800) executa
-        // de ponta a ponta sobre o RootForm (0x01028e51) criado nativamente.
-        // É a prova de que o caminho de pintura do RMUI é código de ROM rodando
-        // em LLE — o que falta é o form estar populado/ativo.
+        // Portão form-paint: o desenhista de form de forms.mod (+0x3800, Thumb)
+        // executa de ponta a ponta sobre o RootForm criado nativamente — prova
+        // de que o caminho de pintura do RMUI é código de ROM rodando em LLE.
+        // Portão applet-root: é o MESMO objeto que o applet guarda em pApplet+0x24.
         {
+            char msg[240];
             u32 root_obj = 0;
             for (const auto& c : h.created) {
                 if (c.clsid == 0x01028e51u) { root_obj = c.obj; break; }
             }
-            char msg[220];
+            u32 held = 0;
+            if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x24, &held, 4);
+
+            std::snprintf(msg, sizeof(msg),
+                          "pApplet+0x24 guarda o RootForm (0x01028e51): held=0x%08x criado=0x%08x",
+                          held, root_obj);
+            check(root_obj != 0 && held == root_obj, "applet-root", msg);
+
             if (!root_obj) {
                 std::snprintf(msg, sizeof(msg), "RootForm (0x01028e51) nao foi criado");
                 check(false, "form-paint", msg);
@@ -1315,6 +1320,41 @@ int main() {
             for (const auto& c : h.created) {
                 std::printf("    [created] 0x%08x obj=0x%08x vt=0x%08x by=%s\n",
                             c.clsid, c.obj, c.vt, c.by.c_str());
+            }
+            // Árvore: para cada objeto criado, mostra os campos (0..0x40) que
+            // apontam para OUTRO objeto criado — é assim que se vê se o widget
+            // está ligado a um form pai.
+            for (const auto& c : h.created) {
+                std::string links;
+                for (u32 fld = 0; fld < 0x40u; fld += 4) {
+                    u32 v = 0;
+                    if (uc_mem_read(uc, c.obj + fld, &v, 4) != UC_ERR_OK) continue;
+                    for (const auto& o : h.created) {
+                        if (v == o.obj && o.obj != c.obj) {
+                            char b[64];
+                            std::snprintf(b, sizeof(b), " +0x%02x->0x%08x(0x%08x)",
+                                          fld, o.obj, o.clsid);
+                            links += b;
+                        }
+                    }
+                }
+                if (!links.empty()) {
+                    std::printf("    [tree] 0x%08x (0x%08x) links:%s\n", c.obj, c.clsid, links.c_str());
+                }
+            }
+            // Onde o applet guarda a árvore: varre o próprio pApplet (até 0x4000)
+            // por ponteiros para objetos criados.
+            if (h.p_applet) {
+                for (u32 off = 0; off < 0x4000u; off += 4) {
+                    u32 v = 0;
+                    if (uc_mem_read(uc, h.p_applet + off, &v, 4) != UC_ERR_OK) break;
+                    for (const auto& o : h.created) {
+                        if (v == o.obj) {
+                            std::printf("    [applet-hold] pApplet+0x%04x -> 0x%08x (0x%08x)\n",
+                                        off, o.obj, o.clsid);
+                        }
+                    }
+                }
             }
             // Quem tem o desenhista de form (forms.mod 0x104296CD) na vtable?
             for (const auto& c : h.created) {
