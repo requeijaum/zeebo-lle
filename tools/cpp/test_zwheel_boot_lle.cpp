@@ -236,6 +236,7 @@ struct Harness {
     int active_writes = 0;
     int icm_writes = 0;
     int fa3e_log = 0;
+    int mod_rc_log = 0;
     std::map<u32, u32> clsid_calls;   // CLSID -> quantas vezes o applet pediu
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
@@ -517,7 +518,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     // próprio (semântica correta), mas isso muda a trajetória do
                     // boot do tectoy — medido, ainda não adotado como default.
                     const bool use_probe = std::getenv("ZWHEEL_LLE_PROBE_PPOBJ") != nullptr;
-                    const u32 probe = 0x2e0fc000u;
+                    const u32 probe = 0x2f003000u;   // pagina de trampolins, livre do stack do guest
                     for (const auto& m : h->mods) {
                         if (!m.p_module || !m.ci_fn) continue;
                         const u32 zero0 = 0;
@@ -526,6 +527,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, out_va);
                         u32 got = 0;
                         uc_mem_read(uc, out_va, &got, 4);
+                        if (rc != 0 && got && h->mod_rc_log < 12) {
+                            ++h->mod_rc_log;
+                            std::printf("    [mod-rc] %s clsid=0x%08x rc=0x%08x obj=0x%08x\n",
+                                        m.stem.c_str(), clsid, rc, got);
+                        }
                         if (rc == 0 && got) {
                             poke(r2, got);
                             u32 ovt = 0;
@@ -1920,6 +1926,42 @@ int main() {
                               "LoadResData('%s', id=4) -> 0x%08x payload='%s'",
                               path.c_str(), ptr, payload + 2);
                 check(ok, "bar-resdata", msg);
+            }
+
+            // Dump de estado em JSON para comparar trajetórias de boot
+            // (ZWHEEL_LLE_DUMP_JSON=/caminho.json).
+            if (const char* jp = std::getenv("ZWHEEL_LLE_DUMP_JSON")) {
+                if (FILE* jf = std::fopen(jp, "w")) {
+                    std::fprintf(jf, "{\n  \"draws\": %d, \"frames\": %d, \"pixels\": %d, "
+                                     "\"texts\": %zu,\n", h.draws, h.frames, h.pixels_written,
+                                 h.text_drawn.size());
+                    std::fprintf(jf, "  \"applet\": \"0x%08x\",\n", h.p_applet);
+                    for (u32 off : {0x24u, 0x28u, 0x2cu, 0x3580u}) {
+                        u32 w = 0;
+                        if (h.p_applet) uc_mem_read(uc, h.p_applet + off, &w, 4);
+                        std::fprintf(jf, "  \"applet_0x%x\": \"0x%08x\",\n", off, w);
+                    }
+                    std::fprintf(jf, "  \"created\": [\n");
+                    for (size_t i = 0; i < h.created.size(); ++i) {
+                        const auto& c = h.created[i];
+                        std::fprintf(jf, "    [\"0x%08x\", \"0x%08x\", \"0x%08x\", \"%s\"]%s\n",
+                                     c.clsid, c.obj, c.vt, c.by.c_str(),
+                                     i + 1 < h.created.size() ? "," : "");
+                    }
+                    std::fprintf(jf, "  ],\n  \"clsid_calls\": {");
+                    bool first = true;
+                    for (const auto& [cl, n] : h.clsid_calls) {
+                        std::fprintf(jf, "%s\"0x%08x\": %u", first ? "" : ", ", cl, n);
+                        first = false;
+                    }
+                    std::fprintf(jf, "},\n  \"missed\": [");
+                    for (size_t i = 0; i < h.missed.size(); ++i) {
+                        std::fprintf(jf, "%s\"%s\"", i ? ", " : "", h.missed[i].c_str());
+                    }
+                    std::fprintf(jf, "]\n}\n");
+                    std::fclose(jf);
+                    std::printf("     json: %s\n", jp);
+                }
             }
 
             if (std::getenv("ZWHEEL_LLE_DUMP_PPM")) {
