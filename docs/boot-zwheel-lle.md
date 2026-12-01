@@ -114,11 +114,20 @@ Esses dois não existem nem no `1.1.2_APPS.bin` (178 entradas) nem no pacote `27
 O applet pede ao shell exatamente uma vez cada classe OEM: `ZEEBOMCP` (`0x01006c05`) e `ICM` (`0x01011810`).
 O construtor do MCP (`0x11085CB9`) roda dentro do próprio `CreateInstance` do applet e devolve objeto real.
 O construtor do ICM (`0x10CA68D0`) também é utilizável: chamado direto depois do boot, devolve `rc=0` e objeto em `0x30049D20`.
-Mesmo assim, o applet **nunca escreve** em `pApplet+0x2c` (ponteiro do ICM) nem em `pApplet+0x3580` (widget/form ativo) durante todo o boot — a vigilância de escrita não registra uma única ocorrência.
+O pedido de ICM sai com `ppObj = pApplet+0x28`, um slot temporário do próprio applet — não `+0x2c` (correção de uma leitura anterior).
+Mesmo assim, o applet **nunca escreve** em `pApplet+0x3580` (widget/form ativo) durante todo o boot, e o slot temporário `+0x28` termina em `0`.
+Quem zera `+0x28` são os próprios módulos: ao atender `CreateInstance` de uma classe que **não** implementam, `isql.mod` (`0x10FD4E36`), `icontrols.mod` (`0x109D5338`), `imenu.mod` (`0x109DCADE`) e o `tectoy.mod` (`0x16001018`) gravam `NULL` no `ppObj` que receberam.
+O harness passava o `ppObj` do chamador a todos os módulos na busca, então esse `NULL` apagava o slot do applet — artefato de fidelidade, não comportamento do firmware.
 Consequência medida: o applet repassa os eventos OEM `0x7B0C`, `0x7B0D` e `0x7B10` ao objeto de `pApplet+0x2c` pelo slot 3 da vtable; com o campo nulo o repasse vira `return 1` sem efeito, e nada chega ao despachante de widget.
 A classe que o applet mais pede ao shell é `0x0102FA3E`: **1839 pedidos** entre 22 CLSIDs distintos — é o próximo alvo, porque hoje ela é atendida por um stub.
 
-## 11. Bloqueio atual medido: quem pinta é o shell, não o applet
+## 11. Fidelidade do `CreateInstance`: scratch por módulo muda a trajetória
+
+Com `ZWHEEL_LLE_PROBE_PPOBJ=1` o harness dá a cada módulo um `ppObj` próprio e só copia o objeto para o chamador quando o módulo devolve `rc=0` com ponteiro — a semântica correta.
+Efeito medido: o boot diverge. O applet deixa de pedir o ICM e `HandleEvent(EVT_APP_START)` passa a **faltar** em `widgets.mod 0x11344CB0`, escrevendo em endereço igual ao código do evento (`0x800`, `0x100`, `0x104`, `0x101`) — ou seja, o despachante de widget recebe o evento onde esperava um ponteiro.
+Por isso o modo correto fica atrás de variável de ambiente: o default continua o histórico (verde) até esse caminho ser entendido.
+
+## 12. Bloqueio atual medido: quem pinta é o shell, não o applet
 
 O applet chega ao estado inicial, conversa com o `IDisplay` do shell (dois `SetClipRect`/`GetClipRect`) e para aí: **zero** chamadas de desenho.
 Não é um evento faltando. A varredura `ZWHEEL_LLE_EVT_SWEEP=1` dispara `HandleEvent` para todo `AEEEvent` de `0x00..0x30` e de `0x100..0x130` (com `wParam` 0 e 23), bombeando os timers entre cada um, e nenhum produz desenho.
@@ -126,8 +135,9 @@ O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele
 Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
 Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
 
-## 12. Próximos passos naturais
+## 13. Próximos passos naturais
 
-1. Implementar `0x0102FA3E` (1839 pedidos, hoje stub) — é a classe que o applet mais usa e a suspeita número um para o init OEM abortar antes de eleger o form ativo em `pApplet+0x3580`.
+1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
+2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
 2. Ligar `IDisplay::DrawText`/`BitBlt` ao rasterizador para capturar o primeiro frame (o applet já desenha; falta o sink).
 3. Levar este harness para dentro de `zeebo_lle_main` como estágio de boot do AppMgr, substituindo o caminho HLE atual do shell 274755.

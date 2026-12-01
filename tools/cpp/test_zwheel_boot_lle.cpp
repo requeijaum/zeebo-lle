@@ -235,6 +235,7 @@ struct Harness {
     int watch_limit = 40;
     int active_writes = 0;
     int icm_writes = 0;
+    int fa3e_log = 0;
     std::map<u32, u32> clsid_calls;   // CLSID -> quantas vezes o applet pediu
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
@@ -479,6 +480,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (slot <= 1) { out = 1; break; }
             if (slot == 2) {   // CreateInstance(this, AEECLSID clsid=r1, void** ppObj=r2)
                 ++h->clsid_calls[r1];
+                if ((r1 == 0x01011810u || r1 == 0x01006c05u || r1 == 0x01001011u) && g_verbose) {
+                    std::printf("    [OEM-req] clsid=0x%08x lr=0x%08x ppObj=0x%08x\n", r1, lr, r2);
+                }
+                if (r1 == 0x0102fa3eu && g_verbose && h->fa3e_log < 8) {
+                    ++h->fa3e_log;
+                    std::printf("    [0x0102fa3e #%d] lr=0x%08x ppObj=0x%08x\n", h->fa3e_log, lr, r2);
+                }
                 if (g_verbose) {
                     std::printf("    [CreateInstance] clsid=0x%08x ppObj=0x%08x\n", r1, r2);
                 }
@@ -497,12 +505,25 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 {
                     bool xok = false;
 #if !ZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION
+                    // Cada módulo recebe um ppObj PRÓPRIO (scratch): módulo que não
+                    // implementa a classe escreve NULL no ppObj, e passar o do
+                    // chamador fazia esse NULL apagar o slot do applet.
+                    // Módulo que não implementa a classe escreve NULL no ppObj.
+                    // Com ZWHEEL_LLE_PROBE_PPOBJ cada módulo recebe um scratch
+                    // próprio (semântica correta), mas isso muda a trajetória do
+                    // boot do tectoy — medido, ainda não adotado como default.
+                    const bool use_probe = std::getenv("ZWHEEL_LLE_PROBE_PPOBJ") != nullptr;
+                    const u32 probe = 0x2e0fc000u;
                     for (const auto& m : h->mods) {
                         if (!m.p_module || !m.ci_fn) continue;
-                        const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, r2);
+                        const u32 zero0 = 0;
+                        u32 out_va = r2;
+                        if (use_probe) { uc_mem_write(uc, probe, &zero0, 4); out_va = probe; }
+                        const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, out_va);
                         u32 got = 0;
-                        uc_mem_read(uc, r2, &got, 4);
+                        uc_mem_read(uc, out_va, &got, 4);
                         if (rc == 0 && got) {
+                            poke(r2, got);
                             u32 ovt = 0;
                             uc_mem_read(uc, got, &ovt, 4);
                             if (h->created.size() < 400) {
@@ -1038,13 +1059,14 @@ static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, 
     auto* h = static_cast<Harness*>(ud);
     // O applet guarda o widget/form ativo em pApplet+0x3580: qualquer escrita ali
     // revela quem elege o form ativo.
-    if (h->p_applet && addr >= h->p_applet + 0x2cu && addr < h->p_applet + 0x30u) {
+    if (h->p_applet && addr >= h->p_applet + 0x28u && addr < h->p_applet + 0x30u) {
         u32 pc = 0, lr = 0;
         uc_reg_read(uc, UC_ARM_REG_PC, &pc);
         uc_reg_read(uc, UC_ARM_REG_LR, &lr);
         if (h->icm_writes < 20) {
             ++h->icm_writes;
-            std::printf("    [icm-write] pApplet+0x2c = 0x%08llx pc=0x%08x lr=0x%08x\n",
+            std::printf("    [icm-write] pApplet+%02x = 0x%08llx pc=0x%08x lr=0x%08x\n",
+                        static_cast<unsigned>(addr - h->p_applet),
                         static_cast<unsigned long long>(value), pc, lr);
         }
     }
@@ -1724,6 +1746,18 @@ int main() {
             std::printf("INFO:frame-draws — %d desenho(s), %zu texto(s), %d pixel(s), %d frame(s) "
                         "via IDisplay::Update\n",
                         h.draws, h.text_drawn.size(), h.pixels_written, h.frames);
+            for (int fam : {6, 7}) {   // ISCB, ISIG
+                std::string s;
+                for (u32 sl = 0; sl < 24; ++sl) {
+                    auto it = h.call_hist.find(static_cast<u32>(fam) * 100u + sl);
+                    if (it != h.call_hist.end()) {
+                        char b[32];
+                        std::snprintf(b, sizeof(b), " %u=%u", sl, it->second);
+                        s += b;
+                    }
+                }
+                std::printf("    [slots] fam=%d:%s\n", fam, s.empty() ? " (nenhum)" : s.c_str());
+            }
             u32 top_cls = 0, top_n = 0;
             for (const auto& [c, n] : h.clsid_calls) if (n > top_n) { top_n = n; top_cls = c; }
             std::printf("INFO:shell-classes — classe mais pedida ao shell: 0x%08x (%u pedidos); "
@@ -1773,8 +1807,15 @@ int main() {
 
                 u32 icm_slot = 0, active_slot = 0;
                 if (h.p_applet) {
-                    uc_mem_read(uc, h.p_applet + 0x2cu, &icm_slot, 4);
+                    uc_mem_read(uc, h.p_applet + 0x28u, &icm_slot, 4);
                     uc_mem_read(uc, h.p_applet + 0x3580u, &active_slot, 4);
+                }
+                if (h.p_applet && g_verbose) {
+                    for (u32 off = 0x20; off <= 0x40; off += 4) {
+                        u32 w = 0;
+                        uc_mem_read(uc, h.p_applet + off, &w, 4);
+                        std::printf("    [applet+0x%02x] = 0x%08x\n", off, w);
+                    }
                 }
                 std::printf("INFO:oem-init — applet pediu ICM %u vez(es) e MCP %u vez(es), mas "
                             "pApplet+0x2c=0x%08x e pApplet+0x3580=0x%08x: o caminho de init OEM "
