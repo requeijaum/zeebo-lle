@@ -254,6 +254,9 @@ struct Harness {
     int mcp_vt_hits = 0;
     int trace16 = 0;
     int surface_ctor_log = 0;
+    u32 tail[64] = {0};
+    u32 tail_n = 0;
+    u32 prev_pc = 0;
     int shell_slot_log = 0;
     int probe_depth = 0;           // aninhamento das sondas por modulo
     u32 probe_va = 0;              // faixa vigiada durante a sonda por modulo
@@ -502,6 +505,26 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         return;
     }
     if (pc == K_MUTEX_1 || pc == K_MUTEX_2 || pc == K_MUTEX_3) { finish(0); return; }
+    if (pc >= 0x16000000u && pc < 0x16090000u) {
+        if (pc != h->prev_pc + 4u && pc != h->prev_pc + 2u) {
+            h->tail[h->tail_n++ % 64u] = (h->prev_pc << 0) ; // origem
+            h->tail[h->tail_n++ % 64u] = pc;                 // destino
+        }
+        h->prev_pc = pc;
+    }
+    if (pc == 0x1606C7BCu) {
+        std::printf("    [surface-ret] rc=0x%08x (0 = ok)\n", r0);
+    }
+    // Caminho de UI em tectoy+0xBB80: pontos de decisao (erro x sucesso).
+    if (pc == 0x1600BB80u || pc == 0x1600BBE0u || pc == 0x1600BC14u || pc == 0x1600BC24u ||
+        pc == 0x1600BED0u) {
+        const char* nm = pc == 0x1600BB80u ? "entrada" : pc == 0x1600BBE0u ? "ERRO create"
+                       : pc == 0x1600BC14u ? "create ok -> 0xbed0" : pc == 0x1600BC24u
+                       ? "ERRO 0xbed0" : "0xbed0";
+        u32 r5v = 0;
+        uc_reg_read(uc, UC_ARM_REG_R5, &r5v);
+        std::printf("    [ui-bb80] %-20s r0=0x%08x r1=0x%08x r5=0x%08x lr=0x%08x\n", nm, r0, r1, r5v, lr);
+    }
     // Construtor da superficie do applet (tectoy+0x652FC): quem chama e com que
     // argumentos. r4 no corpo = objeto de superficie (nao o form).
     if (pc == 0x160652FCu && h->surface_ctor_log < 6) {
@@ -889,7 +912,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 const std::string key = norm_vfs(raw);
                 auto it = h->vfs.find(key);
                 std::vector<u8>* buf = (it != h->vfs.end()) ? &it->second : nullptr;
-                if (!buf && (r2 & 0x0cu)) { h->vfs[key] = std::vector<u8>(); buf = &h->vfs[key]; }
+                static const u32 create_mask = std::getenv("ZWHEEL_LLE_CREATE_MASK")
+                    ? static_cast<u32>(std::strtoul(std::getenv("ZWHEEL_LLE_CREATE_MASK"), nullptr, 0))
+                    : 0x0eu;
+                if (!buf && (r2 & create_mask)) { h->vfs[key] = std::vector<u8>(); buf = &h->vfs[key]; }
                 h->opened.push_back(raw);
                 h->opened_all.push_back(raw);
                 if (g_verbose) {
@@ -1638,7 +1664,15 @@ int main() {
         check(evt_7b0a > 0, "events", msg);
 
         if (h.p_applet && h.app_hevt) {
+            h.tail_n = 0;
             const u32 src = call_guest(&h, h.app_hevt, h.p_applet, 0, 0, 0);  // EVT_APP_START
+            if (std::getenv("ZWHEEL_LLE_TAIL")) {
+                std::printf("    [tail] ultimos PCs do tectoy em EVT_APP_START:");
+                const u32 n0 = h.tail_n < 64u ? 0u : h.tail_n - 64u;
+                for (u32 i = n0 & ~1u; i + 1 < h.tail_n; i += 2)
+                    std::printf(" %x>%x", h.tail[i % 64u] - 0x16000000u, h.tail[(i + 1) % 64u] - 0x16000000u);
+                std::printf("\n");
+            }
             std::snprintf(msg, sizeof(msg), "HandleEvent(EVT_APP_START) == 0 (rc=%u)", src);
             check(src == 0, "app-start", msg);
         } else {
@@ -2259,6 +2293,16 @@ int main() {
                               has(0x01006c05u) ? "objeto real" : "AUSENTE", irc, iobj);
                 check(has(0x01006c05u) && irc == 0 && iobj != 0, "oem-ctor", msg);
 
+                // Portão dlqueue-db: o banco da fila de download (criado na primeira
+                // execução no aparelho) precisa abrir, senão DLQUEUE_Init aborta o
+                // EVT_APP_START e nada depois roda.
+                {
+                    const bool db = h.vfs.count(norm_vfs("tt_dlqueue.db")) != 0;
+                    char m3[160];
+                    std::snprintf(m3, sizeof(m3), "tt_dlqueue.db criado/aberto pelo SQLite do titulo: %s",
+                                  db ? "sim" : "NAO (DLQUEUE_Init falha)");
+                    check(db, "dlqueue-db", m3);
+                }
                 // Portão icm-created: o ICM que o applet pede em pApplet+0x28 tem
                 // de virar objeto real. O ctor devolve 0 sem objeto na primeira
                 // chamada (estado de boot) e funciona na repetição — o harness

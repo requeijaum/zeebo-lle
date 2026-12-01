@@ -212,7 +212,16 @@ O slot 21 do `IShell` é chamado 14 vezes, sempre pelo helper `tectoy.mod+0x6A31
 O slot 42 é chamado 28 vezes só de `isql.mod` (`0x10FC4B2F`/`0x10FC4B43`, `(shell, &buf, 0x64|4)`), durante a inicialização do SQLite — plataforma, não UI.
 Portanto o contrato de shell do título é só `CreateInstance` + um auto-pedido de interface + leitura de propriedade; o `INFO:sendevent` registra isso e `ZWHEEL_LLE_OEM_SWEEP=1` imprime o contrato de `0x7B0A` (`[oem-7b0a]`).
 
-## 21. Próximos passos naturais
+## 21. A inicialização do applet falhava em `DLQUEUE_Init` — e o roteiro avançou
+
+O ponto onde a pintura morria não era UI: o `EVT_APP_START` encadeia passos de inicialização (`tectoy.mod+0x6C7B8` superfície, `+0xBB80` banco SQLite, `+0x19C7C` fila de download…) e cada um aborta o evento no primeiro erro, logando por `[obj+0x9C]` (um `dbgprintf`).
+Os últimos saltos do `EVT_APP_START` (`ZWHEEL_LLE_TAIL=1`) caíam em `0x6C964`: `bl 0x19C7C` devolveu erro, e a mensagem no `.mod` é `DLQUEUE_Init: Could not open database` (`DLQueueDB.c`, linha `0x61`).
+Causa: `tt_dlqueue.db` não existe no pacote e o `OpenFile` do harness só criava arquivo com bits `0x0C`; o SQLite do título abre o banco com `mode=2` e o journal com `mode=4`. A máscara de criação padrão passou a `0x0E` (empírica: o aparelho real cria esse banco na primeira execução; `ZWHEEL_LLE_CREATE_MASK` ajusta).
+Efeito medido: banco aberto (`mode=2 HIT`, journal `mode=4 HIT`), `EVT_APP_START` percorre muito mais código, 41→58 objetos criados, eventos 14→20 e o título passa a usar `IShell` slots 19, 41 e 44, ausentes antes.
+Três classes novas caem no stub e são o próximo bloqueio: `0x01006c02` (vizinha do `ZEEBOMCP` `0x01006c05`), `0x01035156` e `0x0106c411` (`INFO:stub-classes`).
+Pixels no canvas continuam 0 e `IDisplay` continua `0:4 1:3 16:1 18:3 19:3`: o novo trecho ainda não chega à pintura.
+
+## 22. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
