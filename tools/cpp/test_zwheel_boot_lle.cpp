@@ -274,6 +274,7 @@ struct Harness {
     u32 prev_pc = 0;
     int avf_log = 0;
     u32 img_pfn = 0, img_user = 0, img_obj = 0;
+    std::map<u32, std::pair<int, int>> img_dims;   // objeto IImage -> tamanho do PNG do .brf
     std::map<u32, std::string> img_paths;   // objeto IImage -> caminho pedido a LoadImage
     int spin_log = 0, spin_n = 0, list_n = 0, cw_n = 0, tx_n = 0;
     bool win_on = false;
@@ -498,6 +499,42 @@ static bool gif_decode_first(const std::vector<u8>& g, int& W, int& H, std::vect
             break;
         } else {
             return false;
+        }
+    }
+    return false;
+}
+
+static std::string norm_vfs(const std::string& raw);
+
+// Procura o recurso de imagem (tipo 6: u16 tamanho do MIME, MIME, dados) com o id dado num .brf do VFS;
+// se for PNG, devolve largura e altura do IHDR. Nao decodifica os pixels.
+static bool brf_png_dims(const Harness* h, const std::string& raw, u32 rid, int& w, int& hgt) {
+    std::string base = norm_vfs(raw);
+    std::vector<std::string> files = {base};
+    const size_t sl = base.rfind('/');
+    files.push_back((sl == std::string::npos ? std::string() : base.substr(0, sl + 1)) + "tectoyli.brf");
+    for (const auto& fn : files) {
+        const auto it = h->vfs.find(fn);
+        if (it == h->vfs.end()) continue;
+        const auto& d = it->second;
+        auto u16at = [&](size_t o) -> u32 { return o + 2 <= d.size() ? d[o] | (d[o + 1] << 8) : 0u; };
+        auto u32at = [&](size_t o) -> u32 { return o + 4 <= d.size() ? d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (static_cast<u32>(d[o + 3]) << 24) : 0u; };
+        if (d.size() < 32) continue;
+        const u32 nb = u16at(6), ot = u32at(8), offt = u32at(16), nres = u32at(20), end = u32at(28);
+        for (u32 b = 0; b < nb; ++b) {
+            const size_t bo = ot + 8u * b;
+            const u32 type = u16at(bo), id0 = u16at(bo + 2), extra = u16at(bo + 4), idx = u16at(bo + 6);
+            if (type != 6 || rid < id0 || rid > id0 + extra) continue;
+            const u32 ri = idx + (rid - id0);
+            if (ri >= nres) continue;
+            const u32 a = u32at(offt + 4u * ri), e = ri + 1 < nres ? u32at(offt + 4u * (ri + 1)) : end;
+            if (a >= e || e > d.size()) continue;
+            const u32 ml = u16at(a);
+            const size_t po = a + ml;   // o u16 de tamanho conta os proprios 2 bytes (MIME com NUL + dados)
+            if (po + 24 > e || d[po] != 0x89 || d[po + 1] != 'P') continue;
+            w = static_cast<int>(u32at(po + 16) >> 24 | (u32at(po + 16) >> 8 & 0xff00u) | (u32at(po + 16) << 8 & 0xff0000u) | (u32at(po + 16) << 24));
+            hgt = static_cast<int>(u32at(po + 20) >> 24 | (u32at(po + 20) >> 8 & 0xff00u) | (u32at(po + 20) << 8 & 0xff0000u) | (u32at(po + 20) << 24));
+            return true;
         }
     }
     return false;
@@ -766,6 +803,20 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
         uc_mem_read(uc, r4v + 0x74u, e, 4);
         std::printf("    [form-show] this=0x%08x [+0x74]=%d [+0x76]=%d\n", r4v, static_cast<int16_t>(e[0] & 0xffffu), static_cast<int16_t>(e[0] >> 16));
+    }
+    if (pc == 0x11354C54u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        int32_t sz[2] = {0, 0};
+        uc_mem_read(uc, r1, sz, 8);
+        if (sz[0] <= 0) std::printf("    [text-setextent] this=0x%08x size=%dx%d lr=0x%08x\n", r0, sz[0], sz[1], lr);
+    }
+    if (pc == 0x1607F854u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 spv = 0, obj = 0, ex[2] = {0, 0}, vt = 0, fn = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_mem_read(uc, spv + 0x34u, &obj, 4);
+        uc_mem_read(uc, spv + 0x38u, ex, 8);
+        uc_mem_read(uc, obj, &vt, 4);
+        uc_mem_read(uc, vt + 0x14u, &fn, 4);
+        std::printf("    [tectoy-parent-extent] obj=0x%08x vt=0x%08x getextent=0x%08x -> %dx%d\n", obj, vt, fn, static_cast<int>(ex[0]), static_cast<int>(ex[1]));
     }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
@@ -1452,7 +1503,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 const bool has = h->vfs.count(norm_vfs(raw)) != 0 ||
                                  (!std::getenv("ZWHEEL_LLE_NO_FAKE_MIF") && raw == "widgets.mif");
                 h->opened_all.push_back(raw);
-                if (g_verbose) std::printf("    [LoadImage] '%s' -> %s\n", raw.c_str(), has ? "IImage" : "AUSENTE");
+                if (g_verbose) std::printf("    [LoadImage] '%s' r2=0x%x r3=0x%x lr=0x%08x -> %s\n", raw.c_str(), r2, r3, lr, has ? "IImage" : "AUSENTE");
                 if (!has) h->missed.push_back(raw);
                 if (has && !std::getenv("ZWHEEL_LLE_ONE_IMAGE")) {
                     // um objeto IImage por LoadImage (mesma vtable), para o stub saber de que arquivo vem
@@ -1461,6 +1512,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     const u32 vt = IIMG_VT;
                     uc_mem_write(uc, obj, &vt, 4);
                     h->img_paths[obj] = raw;
+                    int pw = 0, ph = 0;
+                    if (raw.size() > 4 && raw.compare(raw.size() - 4, 4, ".brf") == 0 && brf_png_dims(h, raw, r2, pw, ph)) {
+                        h->img_dims[obj] = {pw, ph};
+                        if (g_verbose) std::printf("    [LoadImage] id %u e PNG %dx%d\n", r2, pw, ph);
+                    }
                     out = obj;
                 } else {
                     out = has ? IIMG_OBJ : 0;
@@ -1877,6 +1933,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 } else {
                     // Padrao: cabecalho do GIF de abertura se este objeto veio dele (ou se nao ha
                     // mapa por objeto); imagens sem arquivo (widgets.mif falso) ficam 0 x 0.
+                    if (const auto dit = h->img_dims.find(r0); dit != h->img_dims.end()) {
+                        info[0] = static_cast<u16>(dit->second.first);
+                        info[1] = static_cast<u16>(dit->second.second);
+                        info[4] = info[0];
+                    }
                     const auto pit = h->img_paths.find(r0);
                     const bool is_gif = pit == h->img_paths.end() ||
                                         (pit->second.size() >= 15 && pit->second.rfind("opening_low.gif") == pit->second.size() - 15);

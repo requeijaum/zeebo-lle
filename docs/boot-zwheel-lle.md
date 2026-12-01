@@ -535,7 +535,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O contêiner `0x01028E3F` da primeira tela (`0x300FDC38`) também nunca recebe `SetExtent`; só o `0x01028E19` filho recebe 640x480 do título. Logo o layout dos filhos de `0x01028E3F` não depende de um `SetExtent` do próprio contêiner, e a hipótese "falta um `SetExtent` no formulário" (seção 62) está enfraquecida: precisa de uma segunda explicação (por exemplo o extent vir do `0x01028E19`/`0x01028E36` pais, ou de uma propriedade/estilo lida por `0x1135C320`).
 - Próximo passo: ler `0x1135C320` e `0x1135C4B8` (o que buscam em `this + 0xC8`) e descobrir de onde `0x01028E36`/`0x01028E26` tiram a largura disponível (o `-70` do texto longo: `-70 = largura - 70`?) em vez de procurar um `SetExtent` ausente.
 
-## 65. Próximos passos naturais
+## 65. Correção da seção 64 e a origem do `-70`: tamanho dos PNG dos recursos
+
+- **Correção:** `0x1135C320` é uma busca em lista circular (`r1` = 0/1 primeiro, -1 último, senão o nó de chave `r1`), e `0x113411B2` é de fato `AddChild` com posição/referência; o "QueryInterface-like" da seção 64 estava errado (ver também o thunk de `+0xC8`, que só ajusta o `this` para o subobjeto da lista de filhos).
+- **O `-70`:** o título (`tectoy+0x7F850`) pergunta o extent do widget de imagem irmão (`GetExtent` = `GetPreferredExtent` `0x1134ABB8`, que lê `IImage::GetInfo`) e dimensiona o texto por `largura/2 - 70` e `altura` conforme a imagem (`mvn #0x45`, `sub #0x14`...). Com imagem 0x0 resultava `-70 x 10`.
+- Os pedidos de `LoadImage` (raw slot 19) são na verdade `LoadResImage(arquivo, id)`: `r2` = id do recurso (`tectoy_pt.brf` ids 5029/5008/5050, que só existem em `tectoyli.brf`; `widgets.mif` ids 0xCB/0xCC). O stub agora lê o PNG do recurso (tipo 6: o `u16` de tamanho do MIME **inclui os próprios 2 bytes**; dados = PNG) no `.brf` pedido ou, na falta, em `tectoyli.brf`, e devolve largura e altura do `IHDR` em `GetInfo` (sem decodificar os pixels): 5029 = 39x25, 5008 = 576x313, 5050 = 282x269.
+- Efeito: o texto longo passa a ter extent 218x286 (visível) com 218x644 (rolagem); o painel é 576x313 e a barra lateral 12x286. `PASS draws=1546 textos=2 eventos=57`. Ainda só `Z-Pad` é desenhado: o texto longo não gera `DrawText`; falta ver por quê (recorte/ordem de pintura) e decodificar os PNG para pintar o painel (a barra aparece com o contorno vermelho do widget vazio).
+
+## 66. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
