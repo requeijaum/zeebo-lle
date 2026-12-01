@@ -219,6 +219,15 @@ struct Harness {
     };
     std::vector<Draw> draws_log;
     std::vector<std::string> text_drawn;   // todo texto efetivamente desenhado
+
+    // Sink de desenho: framebuffer RGB565 640x480 + recorte corrente.
+    static constexpr int kFbW = 640;
+    static constexpr int kFbH = 480;
+    std::vector<u16> fb = std::vector<u16>(static_cast<size_t>(kFbW) * kFbH, 0);
+    bool  clip_active = false;
+    int   clip_x0 = 0, clip_y0 = 0, clip_x1 = kFbW, clip_y1 = kFbH;
+    int   frames = 0;
+    int   pixels_written = 0;
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
     std::vector<std::string> missed;
@@ -305,6 +314,27 @@ static std::string read_utf16(uc_engine* uc, u32 va, int nchars) {
         s.push_back(c < 0x80 ? static_cast<char>(c) : '?');
     }
     return s;
+}
+
+// Pinta um retângulo no framebuffer respeitando o recorte corrente.
+static void fb_fill(Harness* h, int x, int y, int w, int cy, u16 color) {
+    int x0 = x, y0 = y, x1 = x + w, y1 = y + cy;
+    if (h->clip_active) {
+        if (x0 < h->clip_x0) x0 = h->clip_x0;
+        if (y0 < h->clip_y0) y0 = h->clip_y0;
+        if (x1 > h->clip_x1) x1 = h->clip_x1;
+        if (y1 > h->clip_y1) y1 = h->clip_y1;
+    }
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > Harness::kFbW) x1 = Harness::kFbW;
+    if (y1 > Harness::kFbH) y1 = Harness::kFbH;
+    if (x1 <= x0 || y1 <= y0) return;
+    for (int yy = y0; yy < y1; ++yy) {
+        u16* row = h->fb.data() + static_cast<size_t>(yy) * Harness::kFbW;
+        for (int xx = x0; xx < x1; ++xx) row[xx] = color;
+    }
+    h->pixels_written += (x1 - x0) * (y1 - y0);
 }
 
 static std::string lower_slash(std::string s) {
@@ -501,59 +531,115 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             break;
         }
         case F_IDISPLAY: {
+            // Mapeamento de vtable do firmware: índice = slot do SDK + 2 (o mesmo
+            // deslocamento verificado em IShell). Clip = 19/20, DrawText = 5,
+            // DrawRect = 6, BitBlt = 7, Update = 8, GetDeviceBitmap = 17.
             if (slot <= 1) { out = 1; break; }
-            if (slot == 1) {   // GetFontMetrics(this, AEEFont, int* ascent, int* descent)
+            if (slot == 3) {   // GetFontMetrics(this, AEEFont, int* ascent, int* descent)
                 poke(r2, 12);
                 poke(r3, 4);
                 out = 0;
                 break;
             }
-            if (slot == 2) {   // MeasureTextEx(this, font, text, nChars, maxWidth, int* pnFits)
-                u32 sw[2] = {0, 0};
-                uc_mem_read(uc, sp, sw, 8);
+            if (slot == 4) {   // MeasureTextEx(this, font, txt, nChars, maxWidth, int* pnFits)
+                u32 sw[1] = {0};
+                uc_mem_read(uc, sp, sw, 4);
                 if (sw[0]) poke(sw[0], 1);
                 out = (r3 & 0xffffu) * 7u;
                 break;
             }
-            if (slot >= 4 && slot <= 7) {
-                ++h->draws;
-                Harness::Draw d;
-                d.slot = static_cast<int>(slot);
-                d.a1 = r1; d.a2 = r2; d.a3 = r3;
-                u32 sw[4] = {0, 0, 0, 0};
-                uc_mem_read(uc, sp, sw, 16);
-                d.s0 = sw[0]; d.s1 = sw[1];
-                if (slot == 4) {           // DrawText(this, font, AECHAR* txt, nChars, x, y, rect, flags)
-                    d.text = read_utf16(uc, r2, static_cast<int>(r3 & 0xffffu));
-                    if (!d.text.empty()) h->text_drawn.push_back(d.text);
-                } else if (slot == 5 && r1) {  // DrawRect(this, AEERect* prc, frame, fill, flags)
-                    int16_t rect[4] = {0, 0, 0, 0};
-                    uc_mem_read(uc, r1, rect, 8);
-                    if (g_verbose) {
-                        std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d\n",
-                                    rect[0], rect[1], rect[2], rect[3]);
+            if (slot == 19 || slot == 20) {   // SetClipRect(r1=AEERect*) / GetClipRect(r1=AEERect*)
+                if (slot == 19) {
+                    if (!r1) {
+                        h->clip_active = false;
+                        h->clip_x0 = 0; h->clip_y0 = 0;
+                        h->clip_x1 = Harness::kFbW; h->clip_y1 = Harness::kFbH;
+                    } else {
+                        int16_t rc2[4] = {0, 0, 0, 0};
+                        uc_mem_read(uc, r1, rc2, 8);
+                        h->clip_active = true;
+                        h->clip_x0 = rc2[0];
+                        h->clip_y0 = rc2[1];
+                        h->clip_x1 = rc2[0] + rc2[2];
+                        h->clip_y1 = rc2[1] + rc2[3];
                     }
+                } else if (r1) {
+                    int16_t rc2[4] = {static_cast<int16_t>(h->clip_x0), static_cast<int16_t>(h->clip_y0),
+                                      static_cast<int16_t>(h->clip_x1 - h->clip_x0),
+                                      static_cast<int16_t>(h->clip_y1 - h->clip_y0)};
+                    uc_mem_write(uc, r1, rc2, 8);
                 }
-                if (g_verbose && h->draws_log.size() < 400) {
-                    std::printf("    [IDisplay %d] a1=0x%08x a2=0x%08x a3=0x%08x s0=%u s1=%u%s%s\n",
-                                d.slot, d.a1, d.a2, d.a3, d.s0, d.s1,
-                                d.text.empty() ? "" : " txt=", d.text.c_str());
-                }
-                if (h->draws_log.size() < 4000) h->draws_log.push_back(std::move(d));
-                out = (slot == 4) ? 0u : 0u;
+                out = 0;
                 break;
             }
-            if (slot == 16) {   // GetDeviceBitmap(this, IBitmap** ppBmp)
-                if (g_verbose) std::printf("    [IDisplay 16 GetDeviceBitmap] lr=0x%08x\n", lr);
+            if (slot == 17) {   // GetDeviceBitmap(this, IBitmap** ppBmp)
                 poke(r1, IBMP_OBJ);
                 out = 0;
                 break;
             }
-            if (slot == 20) { poke(r1, IDISP_OBJ); out = 0; break; }  // Clone
+            if (slot == 21) { poke(r1, IDISP_OBJ); out = 0; break; }   // Clone
+            if (slot == 5) {   // DrawText(this, font=r1, AECHAR* txt=r2, nChars=r3, x=[sp], y=[sp+4], ...)
+                u32 sw[4] = {0, 0, 0, 0};
+                uc_mem_read(uc, sp, sw, 16);
+                ++h->draws;
+                Harness::Draw d;
+                d.slot = 5; d.a1 = r1; d.a2 = r2; d.a3 = r3; d.s0 = sw[0]; d.s1 = sw[1];
+                d.text = read_utf16(uc, r2, static_cast<int>(r3 & 0xffffu));
+                if (!d.text.empty()) h->text_drawn.push_back(d.text);
+                const int tx = static_cast<int>(sw[0]);
+                const int ty = static_cast<int>(sw[1]);
+                fb_fill(h, tx, ty, static_cast<int>(d.text.size()) * 7 + 1, 10, 0xFFFF);
+                if (g_verbose && h->draws_log.size() < 400) {
+                    std::printf("    [DrawText] x=%d y=%d n=%u '%s'\n", tx, ty,
+                                r3 & 0xffffu, d.text.c_str());
+                }
+                if (h->draws_log.size() < 4000) h->draws_log.push_back(std::move(d));
+                out = 0;
+                break;
+            }
+            if (slot == 6) {   // DrawRect(this, AEERect* prc=r1, frame=r2, fill=r3, flags=[sp])
+                ++h->draws;
+                if (r1) {
+                    int16_t rc2[4] = {0, 0, 0, 0};
+                    uc_mem_read(uc, r1, rc2, 8);
+                    fb_fill(h, rc2[0], rc2[1], rc2[2], rc2[3], static_cast<u16>(r3 & 0xffffu));
+                    if (g_verbose) {
+                        std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d fill=0x%04x\n",
+                                    rc2[0], rc2[1], rc2[2], rc2[3], r3 & 0xffffu);
+                    }
+                }
+                out = 0;
+                break;
+            }
+            if (slot == 7) {   // BitBlt(this, xDest=r1, yDest=r2, cx=r3, cy=[sp], src=[sp+4], ...)
+                u32 sw[4] = {0, 0, 0, 0};
+                uc_mem_read(uc, sp, sw, 16);
+                ++h->draws;
+                const int cx2 = static_cast<int>(r3);
+                const int cy2 = static_cast<int>(sw[0]);
+                // Sem bitmap real ainda: preenche com um padrão determinístico para
+                // provar geometria e recorte.
+                for (int yy = 0; yy < cy2; ++yy) {
+                    fb_fill(h, static_cast<int>(r1), static_cast<int>(r2) + yy, cx2, 1,
+                            static_cast<u16>((yy * 31) & 0xffff));
+                }
+                if (g_verbose && h->draws_log.size() < 400) {
+                    std::printf("    [BitBlt] x=%u y=%u cx=%d cy=%d src=0x%08x\n",
+                                r1, r2, cx2, cy2, sw[1]);
+                }
+                out = 0;
+                break;
+            }
+            if (slot == 8) {   // Update(this, boolean bDefer)
+                ++h->frames;
+                out = 0;
+                break;
+            }
             if (g_verbose) std::printf("    [IDisplay %u] lr=0x%08x r1=0x%08x r2=0x%08x\n", slot, lr, r1, r2);
             out = 0;
             break;
         }
+
         case F_IFILEMGR: {
             if (slot <= 1) { out = 1; break; }
             if (slot == 2) {  // OpenFile(this, path=r1, mode=r2)
@@ -1326,7 +1412,7 @@ int main() {
             // está ligado a um form pai.
             for (const auto& c : h.created) {
                 std::string links;
-                for (u32 fld = 0; fld < 0x40u; fld += 4) {
+                for (u32 fld = 0; fld < 0x400u; fld += 4) {
                     u32 v = 0;
                     if (uc_mem_read(uc, c.obj + fld, &v, 4) != UC_ERR_OK) continue;
                     for (const auto& o : h.created) {
@@ -1399,14 +1485,53 @@ int main() {
         // não é um evento faltando: é o dono do ciclo de pintura.
         {
             char msg[220];
-            const u32 idisp_calls = h.call_hist.count(100u + 18u) ? h.call_hist[100u + 18u] : 0u;
+            const u32 idisp_calls = (h.call_hist.count(100u + 19u) ? h.call_hist[100u + 19u] : 0u) +
+                                    (h.call_hist.count(100u + 20u) ? h.call_hist[100u + 20u] : 0u);
             std::snprintf(msg, sizeof(msg),
                           "applet usou IDisplay %u vez(es) (clip) e fez %d chamada(s) de desenho",
                           idisp_calls, h.draws);
             check(idisp_calls > 0, "display-calls", msg);
-            std::printf("INFO:frame-draws — %d desenho(s), %zu texto(s); ciclo de pintura do "
-                        "form ativo ainda não implementado no harness\n",
-                        h.draws, h.text_drawn.size());
+            std::printf("INFO:frame-draws — %d desenho(s), %zu texto(s), %d pixel(s), %d frame(s) "
+                        "via IDisplay::Update\n",
+                        h.draws, h.text_drawn.size(), h.pixels_written, h.frames);
+        }
+
+        // ---- sink de desenho: prova que o framebuffer responde a IDisplay ----
+        // Desenha um retângulo pelo MESMO caminho que o firmware usaria (trampolim
+        // de IDisplay slot 6, DrawRect) e confere o pixel no framebuffer.
+        {
+            const u32 rect_va = 0x2e0ff000u;
+            const int16_t rc2[4] = {10, 20, 100, 50};
+            uc_mem_write(uc, rect_va, rc2, 8);
+            const u32 before_px = static_cast<u32>(h.pixels_written);
+            // Reset de recorte pelo próprio caminho do firmware: SetClipRect(NULL).
+            const u32 tramp_clip = TRAMP_BASE + (fam_base(F_IDISPLAY) + 19u) * 4u;
+            call_guest(&h, tramp_clip, IDISP_OBJ, 0, 0, 0);
+            const u32 tramp = TRAMP_BASE + (fam_base(F_IDISPLAY) + 6u) * 4u;
+            call_guest(&h, tramp, IDISP_OBJ, rect_va, 0, 0xF800u);
+            const u16 got = h.fb[static_cast<size_t>(20) * Harness::kFbW + 10];
+            char msg[220];
+            std::snprintf(msg, sizeof(msg),
+                          "DrawRect via trampolim pintou %u pixel(s), fb[10,20]=0x%04x",
+                          static_cast<u32>(h.pixels_written) - before_px, got);
+            check(got == 0xF800u && h.pixels_written > static_cast<int>(before_px),
+                  "framebuffer-sink", msg);
+
+            if (std::getenv("ZWHEEL_LLE_DUMP_PPM")) {
+                const char* out_path = "/tmp/zwheel_frame.ppm";
+                if (FILE* f = std::fopen(out_path, "wb")) {
+                    std::fprintf(f, "P6\n%d %d\n255\n", Harness::kFbW, Harness::kFbH);
+                    for (u16 px : h.fb) {
+                        const u8 rgb[3] = {
+                            static_cast<u8>(((px >> 11) & 0x1f) * 255 / 31),
+                            static_cast<u8>(((px >> 5) & 0x3f) * 255 / 63),
+                            static_cast<u8>((px & 0x1f) * 255 / 31)};
+                        std::fwrite(rgb, 1, 3, f);
+                    }
+                    std::fclose(f);
+                    std::printf("     ppm: %s\n", out_path);
+                }
+            }
             if (!h.text_drawn.empty()) {
                 std::string sample;
                 for (size_t i = 0; i < h.text_drawn.size() && i < 6; ++i) {

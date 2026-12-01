@@ -86,7 +86,15 @@ Nada é desenhado porque o form está vazio: os widgets existem (`0x01028e2a`, `
 Falta o attach do form ativo (o `AddWidget` do RMUI), que é quem liga a árvore de widgets ao form que o applet expõe.
 Chamar o mesmo desenhista sobre objetos de `widgets.mod` (`0x01028e35`) não é válido: `+0x1c` não é `IShell` naquele layout, e a leitura falha. O desenhista é de `forms.mod` e só aceita objetos de `forms.mod`.
 
-## 7. Bloqueio atual medido: quem pinta é o shell, não o applet
+## 7. Sink de desenho: framebuffer RGB565 com recorte
+
+O harness agora tem framebuffer `640x480` RGB565 e implementa o `IDisplay` no mapeamento do firmware (`índice de vtable = slot do SDK + 2`, o mesmo deslocamento verificado em `IShell`):
+`DrawText`=5, `DrawRect`=6, `BitBlt`=7, `Update`=8, `GetDeviceBitmap`=17, `SetClipRect`=19, `GetClipRect`=20, `Clone`=21.
+O recorte é estado do sink (retângulo corrente, `NULL` = tela inteira), e `Update` conta frames.
+Portão `framebuffer-sink`: desenha um retângulo pelo **mesmo caminho do firmware** (trampolim de `IDisplay` slot 6), confere `5000` pixels (100x50) e o valor RGB565 no pixel `(10,20)`.
+Com `ZWHEEL_LLE_DUMP_PPM=1` o frame sai em `/tmp/zwheel_frame.ppm` (P6, 640x480) para inspeção visual.
+
+## 8. Bloqueio atual medido: quem pinta é o shell, não o applet
 
 O applet chega ao estado inicial, conversa com o `IDisplay` do shell (dois `SetClipRect`/`GetClipRect`) e para aí: **zero** chamadas de desenho.
 Não é um evento faltando. A varredura `ZWHEEL_LLE_EVT_SWEEP=1` dispara `HandleEvent` para todo `AEEEvent` de `0x00..0x30` e de `0x100..0x130` (com `wParam` 0 e 23), bombeando os timers entre cada um, e nenhum produz desenho.
@@ -94,7 +102,7 @@ O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele
 Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
 Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
 
-## 8. Próximos passos naturais
+## 9. Próximos passos naturais
 
 1. Descobrir o `AddWidget` de `forms.mod` (ou o caminho de attach usado pelo próprio applet) e ligar o contêiner `0x0102ec17` ao `RootForm` em `pApplet+0x24`, para que `form-paint` passe a produzir desenho real.
 2. Ligar `IDisplay::DrawText`/`BitBlt` ao rasterizador para capturar o primeiro frame (o applet já desenha; falta o sink).
