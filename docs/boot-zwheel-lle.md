@@ -152,7 +152,14 @@ pedidos: 0x01011810 A=1 B=0 | 0x01028e13 A=3 B=2 | 0x01028e3c A=4 B=2
 O diff também registra a sequência de `CreateInstance` (`clsid`, `rc`, objeto gerado, ponteiro do heap), o que localiza a divergência na chamada exata: no defeito antigo, tudo era igual por **1903 chamadas** e a diferença aparecia na criação do `RootForm`.
 Investigar com esse diff foi o que revelou que o problema era scratch compartilhado entre sondas aninhadas, não comportamento do firmware.
 
-## 14. Bloqueio atual medido: quem pinta é o shell, não o applet
+## 14. O `.mod` não é comprimido, e o applet nunca chama o form
+
+`ZWHEEL_LLE_DUMP_MOD=/caminho.bin` grava a imagem carregada do `.mod` em `0x16000000`. Comparada com o arquivo, a imagem difere em **138 bytes**, todos no cabeçalho (`AEEMod_Load` reescreve ponteiros de entrada) — ou seja, o `.mod` BREW v1 da Z-Wheel **não é comprimido** e o código pode ser lido direto do arquivo.
+A única ocorrência de `str Rx,[Ry,#0x580]` no arquivo (`+0x82844`) está **dentro de uma região de dados** (`andeq r0,r0,...` ao redor): é falso positivo. Não existe escritor estático de `pApplet+0x3580`.
+Instrumentação `[form-vt]` (hook de código nos 20 ponteiros da vtable do `RootForm`) mede: o applet chama **zero** métodos do form durante todo o boot e a bateria de eventos (`INFO:form-dispatch`).
+Ou seja, o form é inerte: o applet o cria, guarda em `pApplet+0x24` e nunca o aciona. O `RootForm::slot3` é só um thunk que tail-chama o callback de `form+0xc` com `form+0x10`, sem entregar o evento.
+
+## 15. Bloqueio atual medido: quem pinta é o shell, não o applet
 
 O applet chega ao estado inicial, conversa com o `IDisplay` do shell (dois `SetClipRect`/`GetClipRect`) e para aí: **zero** chamadas de desenho.
 Não é um evento faltando. A varredura `ZWHEEL_LLE_EVT_SWEEP=1` dispara `HandleEvent` para todo `AEEEvent` de `0x00..0x30` e de `0x100..0x130` (com `wParam` 0 e 23), bombeando os timers entre cada um, e nenhum produz desenho.
@@ -160,7 +167,7 @@ O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele
 Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
 Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
 
-## 15. Próximos passos naturais
+## 16. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

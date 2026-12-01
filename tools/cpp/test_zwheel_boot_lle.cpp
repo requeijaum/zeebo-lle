@@ -237,6 +237,9 @@ struct Harness {
     int icm_writes = 0;
     int fa3e_log = 0;
     int mod_rc_log = 0;
+    std::vector<u32> form_vt_fns;  // entradas de codigo da vtable do RootForm
+    std::vector<u32> form_vt_slots;
+    int form_vt_hits = 0;
     int probe_depth = 0;           // aninhamento das sondas por modulo
     u32 probe_va = 0;              // faixa vigiada durante a sonda por modulo
     std::map<u32, int> probe_writes;   // offset -> quantas escritas
@@ -428,6 +431,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     auto poke = [&](u32 va, u32 v) {
         if (va >= 0x2e000000u && va < 0x32000000u) uc_mem_write(uc, va, &v, 4);
     };
+
+    // Chamadas da vtable do RootForm: mostra quais metodos o applet aciona.
+    for (size_t i = 0; i < h->form_vt_fns.size(); ++i) {
+        if (h->form_vt_fns[i] == pc) {
+            if (h->form_vt_hits < 60) {
+                ++h->form_vt_hits;
+                std::printf("    [form-vt] slot=%u pc=0x%08x lr=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x\n",
+                            h->form_vt_slots[i], pc, lr, r1, r2, r3);
+            }
+            break;
+        }
+    }
 
     // ---------------- AEEHelperFuncs ----------------
     if (pc == H_MALLOC_1 || pc == H_MALLOC_2 || pc == H_MALLOC_3) { finish(alloc_heap(h, r0 & 0x7fffffffu)); return; }
@@ -1425,6 +1440,24 @@ int main() {
         }
         h.mods.push_back({"tectoy", MOD_BASE, pmod, ci});
 
+        // O .mod BREW v1 é comprimido no arquivo: o AEEMod_Load decompõe em
+        // memória. Dump dessa memória é o que permite analisar o código real.
+        if (const char* mp = std::getenv("ZWHEEL_LLE_DUMP_MOD")) {
+            std::vector<u8> img(4u << 20, 0);
+            size_t got_bytes = 0;
+            for (size_t off = 0; off < img.size(); off += 0x10000u) {
+                if (uc_mem_read(uc, MOD_BASE + off, img.data() + off, 0x10000u) != UC_ERR_OK) break;
+                got_bytes = off + 0x10000u;
+            }
+            if (got_bytes) {
+                if (FILE* mf = std::fopen(mp, "wb")) {
+                    std::fwrite(img.data(), 1, img.size(), mf);
+                    std::fclose(mf);
+                    std::printf("     mod decomposto: %s (base 0x%08x)\n", mp, MOD_BASE);
+                }
+            }
+        }
+
         // ---------------- PrefsDB_Init (+0x530b4) ----------------
         {
             const u32 prefs = alloc_heap(&h, 0x600);
@@ -1526,6 +1559,15 @@ int main() {
             u32 held_form = 0;
             if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x24, &held_form, 4);
             if (held_form) {
+                u32 vt0 = 0;
+                uc_mem_read(uc, held_form, &vt0, 4);
+                for (u32 s0 = 0; s0 < 32 && vt0; ++s0) {
+                    u32 fn = 0;
+                    if (uc_mem_read(uc, vt0 + s0 * 4u, &fn, 4) != UC_ERR_OK) break;
+                    const bool is_code = (fn >= 0x10425ed4u && fn < 0x1042a400u) ||
+                                         (fn >= 0x11339580u && fn < 0x11360000u);
+                    if (is_code) { h.form_vt_fns.push_back(fn); h.form_vt_slots.push_back(s0); }
+                }
                 h.watch_lo = held_form;
                 h.watch_hi = held_form + 0x400u;
                 uc_hook hk_w;
@@ -1849,6 +1891,8 @@ int main() {
             }
             u32 top_cls = 0, top_n = 0;
             for (const auto& [c, n] : h.clsid_calls) if (n > top_n) { top_n = n; top_cls = c; }
+            std::printf("INFO:form-dispatch — applet chamou %d metodo(s) da vtable do RootForm "
+                        "durante boot + bateria de eventos\n", h.form_vt_hits);
             if (!h.probe_writes.empty()) {
                 std::string w;
                 for (const auto& [off, n] : h.probe_writes) {
