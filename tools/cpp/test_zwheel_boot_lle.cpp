@@ -832,6 +832,42 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (pc == 0x11356E80u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
         std::printf("    [text-draw] this=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", r0, r1, r2, r3, lr);
     }
+    if (pc == 0x11353E0Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 e[2] = {0, 0};
+        uc_mem_read(uc, r0 + 0xCu, e, 8);
+        std::printf("    [textwidget-draw] this=0x%08x ext=%dx%d r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", r0, static_cast<int>(e[0]), static_cast<int>(e[1]), r1, r2, r3, lr);
+    }
+    if (pc == 0x1134B25Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_INTERSECT")) {
+        int16_t a[4] = {0}, b[4] = {0};
+        uc_mem_read(uc, r1, a, 8);
+        uc_mem_read(uc, r2, b, 8);
+        std::printf("    [intersect] A=(%d,%d,%d,%d) B=(%d,%d,%d,%d) lr=0x%08x\n", a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], lr);
+    }
+    if (pc == 0x11354058u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_INTERSECT")) {
+        u32 r2v = 0, spv = 0;
+        uc_reg_read(uc, UC_ARM_REG_R2, &r2v);
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        std::printf("    [draw-clip-src] obj=0x%08x fn=0x%08x out=0x%08x sp=0x%08x\n", r0, r2v, r1, spv);
+    }
+    if (pc == 0x1135405Au && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_INTERSECT")) {
+        int16_t a[4] = {0};
+        uc_mem_read(uc, r1 + 0u, a, 0);
+        u32 spv = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_mem_read(uc, spv + 0x30u, a, 8);
+        std::printf("    [draw-clip-src] resultado rect=(%d,%d,%d,%d)\n", a[0], a[1], a[2], a[3]);
+    }
+    if (pc == 0x1135A370u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_INTERSECT")) {
+        u32 r4v = 0, r5v = 0, r6v = 0, spv = 0, q[4] = {0}, sv[8] = {0};
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_reg_read(uc, UC_ARM_REG_R5, &r5v);
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6v);
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_mem_read(uc, r4v, q, 16);
+        uc_mem_read(uc, spv, sv, 32);
+        std::printf("    [scroll-clip] r4=0x%08x [r4..]=%08x %08x %08x %08x r5=%d r6=%d sp: %08x %08x %08x %08x %08x %08x %08x %08x\n", r4v, q[0], q[1], q[2], q[3],
+                    static_cast<int>(r5v), static_cast<int>(r6v), sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6], sv[7]);
+    }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
     }
@@ -1931,6 +1967,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (g_verbose) std::printf("    [IImage] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
                                        static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
             if (slot <= 1) { out = 1; break; }
+            if (slot == 12 && r2 == 12u && r1 >= 0x2e000000u && !std::getenv("ZWHEEL_LLE_NO_IMG_INFO")) {
+                // GetInfo de 12 bytes usado pelo cache de imagem dos widgets (0x1135A544): {cx, cy, ?} em int32.
+                // Sem isto o widget guardava lixo de heap como largura (virava o recorte vazio do texto longo).
+                u32 w3[3] = {0, 0, 0};
+                if (const auto dit = h->img_dims.find(r0); dit != h->img_dims.end()) {
+                    w3[0] = static_cast<u32>(dit->second.first);
+                    w3[1] = static_cast<u32>(dit->second.second);
+                }
+                uc_mem_write(uc, r1, w3, sizeof(w3));
+                out = 0;
+                break;
+            }
             if (slot == 4 && r1 >= 0x10000000u && lr >= 0x11300000u && lr < 0x11400000u &&
                 !std::getenv("ZWHEEL_LLE_NO_IMG_INFO")) {   // so o chamador no modulo de widgets
                 // GetInfo(this, AEEImageInfo* pi): o widget de imagem le o tamanho preferido daqui.

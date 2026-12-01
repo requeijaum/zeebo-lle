@@ -548,7 +548,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - No boot só 4 widgets de texto têm o `Draw` chamado (`0x301AE700`, `0x30254D00`, `0x3034A460`, `0x30382D88`, dois por tela do Z-Pad) e só dois chegam ao `DrawText` (os de `Z-Pad`, com `x=286, y=62`, recorte `(286,62)-(355,90)`). Os demais widgets de texto, incluindo o de 432 caracteres, nunca têm o `Draw` chamado, embora agora tenham extent válido (218x286).
 - Hipótese (não verificada): o percurso de pintura dos filhos de `0x01028E3F` depende das posições dos filhos, que o próprio contêiner calcularia ao ser dimensionado (`SetExtent` de contêiner de layout), e nenhum contêiner `0x01028E3F` recebe `SetExtent` no boot (nem o da primeira tela). Os `Draw` que ocorrem são dos widgets que o título posiciona à mão. Para testar: descobrir qual interface de `0x01028E3F` implementa `SetExtent` (o slot 7 da vtable do filho `base+0x1C` devolve `this+0x64`, não é setter) e chamar com 640x480 no retorno de `call_guest` de profundidade 0.
 
-## 67. Próximos passos naturais
+## 67. O texto longo aparece: `IImage` slot 12 (GetInfo de 12 bytes)
+
+- A hipótese da seção 66 (posições dos filhos) estava errada. O `Draw` do widget de texto longo (`0x11353E0C`) **era** chamado, mas o recorte do canvas dos widgets (`0x301ADFC0`, `GetClipRect` = `0x11344CC9`) voltava `(0,0,0,0)` e a interseção `0x1134B25C` esvaziava todas as linhas. O recorte do rolagem (`0x1135A370`) intersecta o retângulo do conteúdo `{x, y, [r4+4], [r4+8]}`, onde `r4` é o cache de imagem do widget (`{IImage*, cx, cy, nFrames}`); `[r4+4]` vinha com lixo de heap (`0x181A37AE`).
+- Esse cache é preenchido por `0x1135A544`: chama o `IImage` slot 12 com `r1 = buffer`, `r2 = 12` (`GetInfo` de 12 bytes, inteiros de 32 bits `{cx, cy, ?}`), divide `cx` pelo nº de quadros e guarda em `[r4+4]`. O stub tinha o slot 12 só como QueryInterface do GIF e não escrevia nada. Agora o slot 12 com `r2 == 12` escreve `{cx, cy, 0}` do PNG do `.brf` (zeros para `widgets.mif` e GIF); `ZWHEEL_LLE_NO_IMG_INFO=1` desliga.
+- Resultado: `textos=2 -> 24`. As instruções reais do Z-Pad aparecem: "Como controlar seu Zeebo usando o controle Dragon: ...", "Para navegar e selecionar itens na tela, use os botões direcionais (d-pad) ou a alavanca analógica esquerda.", "Para escolher um item, seleci...". `PASS draws=1568 timers=197 textos=24 eventos=57`.
+- Problemas visíveis no `Update` 285 (conferido por modelo de visão): a quebra de linha está errada (as linhas se repetem e os `x` caem: 330, 140, -101...), o texto é branco sobre cinza (o painel PNG de fundo não é desenhado), os acentos saem como `?` (a conversão para a bitmap Latin-1 usa o texto UTF-8 do log; verificar os glifos) e o corte à direita é do recorte de 268 px.
+- Rastreadores novos: `ZWHEEL_LLE_TRACE_INTERSECT=1` (`[intersect]`, `[draw-clip-src]`, `[scroll-clip]`) e `[textwidget-draw]` em `ZWHEEL_LLE_TRACE_STYLE=1`.
+
+## 68. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
