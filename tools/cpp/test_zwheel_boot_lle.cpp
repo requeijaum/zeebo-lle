@@ -228,6 +228,8 @@ struct Harness {
     // Histograma de chamadas de plataforma (verboso): família*100+slot -> contagem.
     std::map<u32, u32> call_hist;
     std::vector<u32> clsids_seen;
+    struct Created { u32 clsid, obj, vt; std::string by; };
+    std::vector<Created> created;   // objetos devolvidos por CreateInstance
 };
 
 // ---------------------------------------------------------------------------
@@ -422,7 +424,16 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, r2);
                         u32 got = 0;
                         uc_mem_read(uc, r2, &got, 4);
-                        if (rc == 0 && got) { out = 0; xok = true; break; }
+                        if (rc == 0 && got) {
+                            u32 ovt = 0;
+                            uc_mem_read(uc, got, &ovt, 4);
+                            if (h->created.size() < 400) {
+                                h->created.push_back({clsid, got, ovt, m.stem});
+                            }
+                            out = 0;
+                            xok = true;
+                            break;
+                        }
                     }
 #endif
                     if (xok) break;
@@ -532,8 +543,14 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = (slot == 4) ? 0u : 0u;
                 break;
             }
-            if (slot == 16) { poke(r1, IBMP_OBJ); out = 0; break; }   // GetDeviceBitmap
+            if (slot == 16) {   // GetDeviceBitmap(this, IBitmap** ppBmp)
+                if (g_verbose) std::printf("    [IDisplay 16 GetDeviceBitmap] lr=0x%08x\n", lr);
+                poke(r1, IBMP_OBJ);
+                out = 0;
+                break;
+            }
             if (slot == 20) { poke(r1, IDISP_OBJ); out = 0; break; }  // Clone
+            if (g_verbose) std::printf("    [IDisplay %u] lr=0x%08x r1=0x%08x r2=0x%08x\n", slot, lr, r1, r2);
             out = 0;
             break;
         }
@@ -1265,9 +1282,52 @@ int main() {
                 }
             }
         }
+        // Experimento: chamar o desenhista de form de forms.mod (+0x3800) com o
+        // form raiz e o IDisplay do shell, para descobrir se a árvore pinta e
+        // quem segura o estado de pintura. Somente com ZWHEEL_LLE_FORCE_PAINT=1.
+        // Portão form-paint: o desenhista de form de forms.mod (+0x3800) executa
+        // de ponta a ponta sobre o RootForm (0x01028e51) criado nativamente.
+        // É a prova de que o caminho de pintura do RMUI é código de ROM rodando
+        // em LLE — o que falta é o form estar populado/ativo.
+        {
+            u32 root_obj = 0;
+            for (const auto& c : h.created) {
+                if (c.clsid == 0x01028e51u) { root_obj = c.obj; break; }
+            }
+            char msg[220];
+            if (!root_obj) {
+                std::snprintf(msg, sizeof(msg), "RootForm (0x01028e51) nao foi criado");
+                check(false, "form-paint", msg);
+            } else {
+                const int before = h.draws;
+                // Função Thumb: o bit0 do endereço seleciona o estado Thumb.
+                const u32 prc = call_guest(&h, 0x104296cdu, root_obj, IDISP_OBJ, 0, 0);
+                std::snprintf(msg, sizeof(msg),
+                              "desenhista de forms.mod executa no RootForm 0x%08x (rc=0x%08x, +%d desenho(s))",
+                              root_obj, prc, h.draws - before);
+                check(prc == 0, "form-paint", msg);
+            }
+        }
         if (g_verbose) {
             std::printf("    [timers] registrados=%zu executados=%zu draws=%d textos=%zu\n",
                         h.timers.size(), fired, h.draws, h.text_drawn.size());
+            // Mapa dos objetos criados: clsid -> objeto -> vtable -> módulo que serviu.
+            for (const auto& c : h.created) {
+                std::printf("    [created] 0x%08x obj=0x%08x vt=0x%08x by=%s\n",
+                            c.clsid, c.obj, c.vt, c.by.c_str());
+            }
+            // Quem tem o desenhista de form (forms.mod 0x104296CD) na vtable?
+            for (const auto& c : h.created) {
+                if (!c.vt) continue;
+                u32 vt_words[64] = {0};
+                uc_mem_read(uc, c.vt, vt_words, sizeof(vt_words));
+                for (int i = 0; i < 64; ++i) {
+                    if (vt_words[i] == 0x104296cdu) {
+                        std::printf("    [form-draw] clsid=0x%08x obj=0x%08x slot=%d\n",
+                                    c.clsid, c.obj, i);
+                    }
+                }
+            }
         }
 
         // VFS do título: os três arquivos de configuração reais de 274755 são

@@ -76,7 +76,15 @@ Dois fatos de ABI que custaram iterações e agora estão travados por mutante:
 
 O terceiro mutante é o argumento contra mockar classes de ROM: sem delegar aos módulos XIP, o applet nem chega a existir.
 
-## 6. Bloqueio atual medido: quem pinta é o shell, não o applet
+## 6. O desenhista de form do RMUI roda em LLE (mapa de campos medido)
+
+`forms.mod` tem o desenhista de form em `0x104296CC` (Thumb). Chamado com `(form, display)` sobre o `RootForm` `0x01028e51` criado nativamente, ele executa até o fim e devolve `0` — portão `form-paint`.
+O que ele faz, lido do próprio código: cria um objeto de desenho com `IShell::CreateInstance(0x01028e13)`, aplica `SetClipRect` (vtable 18) e `GetClipRect` (19), desenha os dois sub-objetos opcionais do form e fecha com `Update`.
+Mapa de campos do form que ele usa, útil para o próximo passo: `form+0x1c` = `IShell`, `form+0x68` = `IDisplay`, `form+0x6c` = retângulo de pintura, `form+0x80+0x30` e `form+0x80+0x3c` = sub-objetos opcionais (fundo/bitmap), `form+0x60..0x6c` = área/utilização.
+Nada é desenhado porque o form está vazio: os widgets existem (`0x01028e2a`, `0x0103bd08`, `0x01028e19`) mas foram criados em outra árvore/proprietário — falta o `AddWidget` do form ativo, que é quem liga a lista de filhos.
+Chamar o mesmo desenhista sobre objetos de `widgets.mod` (`0x01028e35`) não é válido: `+0x1c` não é `IShell` naquele layout, e a leitura falha. O desenhista é de `forms.mod` e só aceita objetos de `forms.mod`.
+
+## 7. Bloqueio atual medido: quem pinta é o shell, não o applet
 
 O applet chega ao estado inicial, conversa com o `IDisplay` do shell (dois `SetClipRect`/`GetClipRect`) e para aí: **zero** chamadas de desenho.
 Não é um evento faltando. A varredura `ZWHEEL_LLE_EVT_SWEEP=1` dispara `HandleEvent` para todo `AEEEvent` de `0x00..0x30` e de `0x100..0x130` (com `wParam` 0 e 23), bombeando os timers entre cada um, e nenhum produz desenho.
@@ -84,8 +92,8 @@ O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele
 Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
 Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
 
-## 7. Próximos passos naturais
+## 8. Próximos passos naturais
 
-1. Rodar os timers registrados (`IShell::SetTimer`, hoje só contado) e o laço de desenho até a primeira troca de estado de tela.
+1. Descobrir o `AddWidget` de `forms.mod` e ligar os widgets criados ao `RootForm` para que `form-paint` passe a produzir desenho real.
 2. Ligar `IDisplay::DrawText`/`BitBlt` ao rasterizador para capturar o primeiro frame (o applet já desenha; falta o sink).
 3. Levar este harness para dentro de `zeebo_lle_main` como estágio de boot do AppMgr, substituindo o caminho HLE atual do shell 274755.
