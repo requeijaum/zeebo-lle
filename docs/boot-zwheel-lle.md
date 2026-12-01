@@ -356,7 +356,15 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Depois do btfe os logs `Couldn't create z-pad instruction form (3)` e `Unable to launch z-pad intructions form` deixaram de aparecer; sobra apenas `Unable to create USB HID interface` (`0x0106C411`).
 - Chamadas do applet ao RootForm (histograma por slot, boot + bateria): slot 3 (`HandleEvent`) 69, slots 23–29 (widgets) ~270, slots 4/5/6/7/9 poucas. Nenhuma delas leva a `DrawText`/`FillRect`/`Update`; o próximo passo é achar quem, no RootContainer, decide pintar (invalidação, `Show`/ativação do formulário ou um evento de repintura que o harness não envia).
 
-## 39. Próximos passos naturais
+## 39. A primeira chamada do ICM depende de chamadas ao SO (svc e `udf`)
+
+- A exceção `UC_ERR_EXCEPTION` em `0x1041C310` da primeira chamada do ICM (`0x01011810`, ctor de APPS `0x10CA68D1`) é um `svc #6` num stub do firmware (`0x1041C308`: `mov ip,sp; mov sp,r4; mov lr,pc; svc #6; pop {r4,pc}`). O `r4` vem de um TCB nulo (`0xFFFFFFE0`). O chamador está em `0x109651BE` (Thumb), com `lr`/pilha de retorno `0x109651C1`.
+- O harness não tem SO. O `svc #6` agora restaura `sp = ip`, devolve `r0 = 0` e segue no `pop` (`ZWHEEL_LLE_NO_SVC6=1` desliga). É uma suposição sobre a semântica (retorno vazio), não um comportamento medido.
+- Em seguida o ctor chama dois stubs de SO por instrução indefinida (`udf #0xfa55`) em `0x11166E90` e `0x11166EAC` (este após `mvn ip,#0xe3`); devolvem 0 (`ZWHEEL_LLE_NO_UDF_SYSCALL=1` desliga). Também suposição.
+- Próximo bloqueio: `0x103B4AE0` lê `[tabela+8]` (`tabela` é uma global em `0x103B4D84` ainda a zero) e acessa o endereço `0xC`, ou seja, uma tabela de tarefas/threads do SO que o init de SO real preencheria. A primeira chamada do ICM continua terminando em falha e o `oem-init` continua sem escrita nos campos do applet.
+- Os resultados de desenho não mudaram: 0 pixels, `IDisplay` sem chamadas de desenho. O `PASS` da bancada se mantém.
+
+## 40. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

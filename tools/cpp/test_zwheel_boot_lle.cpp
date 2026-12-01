@@ -518,6 +518,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     // ---------------- AEEHelperFuncs ----------------
     if (pc == H_MALLOC_1 || pc == H_MALLOC_2 || pc == H_MALLOC_3) { finish(alloc_heap(h, r0 & 0x7fffffffu)); return; }
     if (pc == H_FREE_1 || pc == H_FREE_2) { finish(0); return; }
+    // Chamadas ao SO por instrucao indefinida (`udf #0xfa55` em 0x11166E90 e, depois de
+    // `mvn ip,#0xe3`, em 0x11166EAC): sem SO no harness, devolvem 0 (ZWHEEL_LLE_NO_UDF_SYSCALL=1 desliga).
+    if ((pc == 0x11166E90u || pc == 0x11166EACu) && !std::getenv("ZWHEEL_LLE_NO_UDF_SYSCALL")) {
+        finish(0);
+        return;
+    }
     if (pc == H_REALLOC) {
         const u32 sz = r1 & 0x7fffffffu;
         if (!sz) { finish(0); return; }
@@ -649,6 +655,34 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         uc_reg_read(uc, UC_ARM_REG_SP, &sp0);
         uc_mem_read(uc, sp0 + 0x20, &caller, 4);   // lr empilhado por push {r0-r6,ip,lr}
         std::printf("    [spinlock] lock#%u addr=0x%08x valor_anterior=%u chamador=0x%08x\n", r6v, r1, r3, caller);
+    }
+    if (pc == 0x1041C30Eu && !std::getenv("ZWHEEL_LLE_NO_SVC6")) {
+        // svc #6 do stub 0x1041C308 ("mov ip,sp; mov sp,r4; mov lr,pc; svc #6"): troca de
+        // pilha para o modo supervisor com ip = pilha antiga. O harness nao tem SO: devolve
+        // 0 e restaura a pilha (r4 vem de um TCB nulo, 0xffffffe0, e derrubava o ctor do ICM).
+        u32 ipv = 0;
+        uc_reg_read(uc, UC_ARM_REG_R12, &ipv);
+        uc_reg_write(uc, UC_ARM_REG_SP, &ipv);
+        u32 z = 0;
+        uc_reg_write(uc, UC_ARM_REG_R0, &z);
+        u32 npc = 0x1041C311u;
+        uc_reg_write(uc, UC_ARM_REG_PC, &npc);
+        return;
+    }
+    if (pc == 0x1041C308u) {   // stub de syscall do firmware: mov ip,sp; mov sp,r4; mov lr,pc; svc #6
+        static int svc_n = 0;
+        if (svc_n++ < 4) {
+            u32 r4v = 0, r5v = 0, spv = 0, ipv = 0;
+            uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+            uc_reg_read(uc, UC_ARM_REG_R5, &r5v);
+            uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+            uc_reg_read(uc, UC_ARM_REG_R12, &ipv);
+            std::printf("    [svc6-stub] lr=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x sp=0x%08x\n",
+                        lr, r0, r1, r2, r3, r4v, r5v, spv);
+            u32 sw[6] = {0};
+            uc_mem_read(uc, spv, sw, sizeof(sw));
+            std::printf("    [svc6-stub] pilha: %08x %08x %08x %08x %08x %08x\n", sw[0], sw[1], sw[2], sw[3], sw[4], sw[5]);
+        }
     }
     if (h->win_on) {   // janela de rastreio de saltos (ZWHEEL_LLE_TRACE_CTOR)
         static const bool all = std::getenv("ZWHEEL_LLE_TRACE_ALL") != nullptr;
