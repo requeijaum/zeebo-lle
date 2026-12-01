@@ -165,7 +165,9 @@ O `ZEEBOMCP` criado pelo applet é um objeto de APPS com 12 slots de código na 
 Hook nos 12 ponteiros mede **zero** chamadas do applet ao MCP em todo o boot (`INFO:mcp-dispatch`) — o objeto é criado e abandonado, igual ao form.
 Dirigir o MCP na mão (`ZWHEEL_LLE_DRIVE_MCP=1`) mostra a assinatura: slots 0–2 devolvem `0`/`1`, e slots 3–7 faltam por **leitura não mapeada dentro de getters internos de APPS** (`0x11086144`, `0x11086262`, `0x11085EB2`, `0x11085FD6`).
 O slot 3 (`0x110860F0`) recebe `(this, AEEApplet*)`, aloca dois blocos de `0x80`, e chama `IShell::CreateInstance` (slot 2 da vtable de shell) por um veneer — mas antes depende de um singleton de APPS obtido em `0x11130294` → veneer → `0x10D469AB`, que devolve um ponteiro inválido no nosso ambiente.
-Esse é o próximo ponto a atacar: prover os singletons internos de APPS que o shell real inicializa.
+Cadeia medida por trás desse ponteiro: `0x11130294` (veneer) → `0x10D469AB` → `0x10D43564` (outra tabela de veneers) → `0x105D1C48`, que pede um serviço por CLSID via `[vtable+0x14]` e devolve `[objeto+0x10]`; o objeto vem de `0x107DC0B8` → `0x107A06D0` → …
+Tentei atalho e não funciona: emular `0x107DC0B8` devolvendo o contexto de app do harness **quebra o boot inteiro** (cai para 5 eventos, o applet nem cria o form). Ou seja, não é getter de singleton — é rotina genérica usada em muitos pontos.
+Esse é o próximo ponto a atacar: prover o estado interno de APPS que o shell real inicializa (o global que essa cadeia lê), não substituir a função.
 
 ## 16. Bloqueio atual medido: quem pinta é o shell, não o applet
 
