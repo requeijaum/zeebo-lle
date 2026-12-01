@@ -197,7 +197,15 @@ Dirigir o ICM real na mão (`ZWHEEL_LLE_DRIVE_ICM=1`) devolve `0x0E`/`0x14` na m
 Forçar `pApplet+0x2C` = ICM (`ZWHEEL_LLE_FORCE_ICM=1`) faz os eventos OEM `0x7B00..0x7B16` voltarem 0 (tratados) em vez de 1, mas `pApplet+0x3580` continua 0 e nada é pintado.
 Conclusão medida: com ICM real o applet executa mais caminho, mas o laço de pintura do RMUI não é acionado — o descritor de superfície é montado e abandonado.
 
-## 19. Próximos passos naturais
+## 19. Onde a superfície do applet vive — e que ninguém a usa depois
+
+O construtor de superfície é `tectoy.mod+0x652FC` (`Surface(this, p1, p2, p3)`), chamado **uma vez**, de `tectoy.mod+0x6C7B8`, com `r0 = pApplet+0x2060`, `r1 = [pApplet+0x20] = IShell`, `r2 = [pApplet+0x24] = RootForm`, `r3 = [pApplet+0x14] = IDisplay`.
+Ou seja: a superfície de desenho é **embutida no applet** em `pApplet+0x2060`, e o descritor anterior (`+0xA8` pixels, `+0xB8/+0xBC/+0xC0` largura/altura/pitch) é dela, não do form.
+Vigia de leitura nessa faixa (`pApplet+0x2100..pApplet+0x2130`) durante `EVT_APP_START` e toda a bateria: **nenhuma leitura**. A superfície é construída e abandonada.
+O chamador continua em `+0x6C7F8` chamando `0xBB80` (montagem de UI) e trata o retorno, mas o caminho seguinte nunca chega a pintar.
+`INFO:shell-slots` fecha o quadro do contrato de shell usado pelo título: `0:74 1:15 2:6453 21:14 42:28` — só `AddRef`, `Release`, `CreateInstance` e dois métodos (21 e 42) são usados. Nenhuma chamada de timer, evento ou notificação de pintura.
+
+## 20. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

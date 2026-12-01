@@ -240,6 +240,7 @@ struct Harness {
     u32 rdwatch_lo = 0, rdwatch_hi = 0;   // leituras do descritor de superficie
     int rdwatch_hits = 0;
     std::map<int, u32> disp_slots;        // IDisplay: slot -> chamadas
+    std::map<int, u32> shell_slots;       // IShell: slot -> chamadas
     int watch_limit = 40;
     int active_writes = 0;
     int icm_writes = 0;
@@ -252,6 +253,8 @@ struct Harness {
     std::vector<u32> mcp_vt_slots;
     int mcp_vt_hits = 0;
     int trace16 = 0;
+    int surface_ctor_log = 0;
+    int shell_slot_log = 0;
     int probe_depth = 0;           // aninhamento das sondas por modulo
     u32 probe_va = 0;              // faixa vigiada durante a sonda por modulo
     std::map<u32, int> probe_writes;   // offset -> quantas escritas
@@ -499,6 +502,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         return;
     }
     if (pc == K_MUTEX_1 || pc == K_MUTEX_2 || pc == K_MUTEX_3) { finish(0); return; }
+    // Construtor da superficie do applet (tectoy+0x652FC): quem chama e com que
+    // argumentos. r4 no corpo = objeto de superficie (nao o form).
+    if (pc == 0x160652FCu && h->surface_ctor_log < 6) {
+        u32 spv = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        ++h->surface_ctor_log;
+        std::printf("    [surface-ctor] this=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x sp=0x%08x\n",
+                    r0, r1, r2, r3, lr, spv);
+    }
     // Ponto de desenho do applet: bx r2 com r2=[vtable+0x40] do objeto em [r4+4].
     if (pc == 0x16065394u) {
         u32 o4 = 0, vt = 0, cal = 0, r4v = 0;
@@ -529,6 +541,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     const int fam  = static_cast<int>(idx / kStride);
     const u32 slot = idx % kStride;
     if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(slot)];
+    if (fam == F_ISHELL)   ++h->shell_slots[static_cast<int>(slot)];
+    if (fam == F_ISHELL && (slot == 21 || slot == 42) && h->shell_slot_log < 16) {
+        ++h->shell_slot_log;
+        std::printf("    [shell-slot%d] r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
+                    static_cast<int>(slot), r0, r1, r2, r3, lr);
+    }
     if (slot == 16u && std::getenv("ZWHEEL_LLE_ICM_RETRY") && h->trace16 < 12) {
         ++h->trace16;
         std::printf("    [slot16] fam=%d pc=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
@@ -1687,8 +1705,17 @@ int main() {
                 // Vigia a LEITURA do descritor de superficie do form
                 // (+0xB8 largura, +0xBC altura, +0xC0 pitch): mostra quem consome
                 // o descritor que a rotina 0x65380 monta.
-                h.rdwatch_lo = held_form + 0xb8u;
-                h.rdwatch_hi = held_form + 0xc8u;
+                // Descritor da superficie do applet: vive embutido em
+                // pApplet+0x2060 (construtor tectoy+0x652FC, chamado com
+                // (surface, IShell, RootForm, IDisplay)). +0xa8 = pixels,
+                // +0xb8/+0xbc/+0xc0 = largura/altura/pitch.
+                if (h.p_applet) {
+                    h.rdwatch_lo = h.p_applet + 0x2060u + 0xa0u;
+                    h.rdwatch_hi = h.p_applet + 0x2060u + 0xd0u;
+                } else {
+                    h.rdwatch_lo = held_form + 0xb8u;
+                    h.rdwatch_hi = held_form + 0xc8u;
+                }
                 uc_hook_add(uc, &hk_r, UC_HOOK_MEM_READ,
                             reinterpret_cast<void*>(hook_mem_read), &h, 1,
                             h.rdwatch_lo, h.rdwatch_hi);
@@ -2118,6 +2145,15 @@ int main() {
                     s0 += b;
                 }
                 std::printf("INFO:stub-classes — %u pedido(s) cairam no stub:%s\n", tot, s0.c_str());
+            }
+            if (!h.shell_slots.empty()) {
+                std::string s2;
+                for (const auto& [sl, n2] : h.shell_slots) {
+                    char b[24];
+                    std::snprintf(b, sizeof(b), " %d:%u", sl, n2);
+                    s2 += b;
+                }
+                std::printf("INFO:shell-slots — chamadas ao IShell por slot:%s\n", s2.c_str());
             }
             if (!h.disp_slots.empty()) {
                 std::string s1;
