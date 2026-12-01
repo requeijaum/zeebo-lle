@@ -386,7 +386,13 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - O harness respondia `IGL`/`IEGL` falsos para os CLSIDs `0x0102F679`, `0x0102F681` e `0x01030852`, mas esses três pertencem à família de dados de fonte (seção 29). A interceptação agora só vale com `ZWHEEL_LLE_LEGACY_GL_CLSIDS=1`; sem ela esses ids vão para a tabela de classes de APPS. Nada mudou na bancada (`PASS`, `gl=0`): ninguém os pede no boot atual.
 - Novo no log: `Failure while invoking ICM_GetSSInfo, with error: %d` (`0x16059778`): `tectoy+0x596A0` chama `ICM->vtbl[0x70/4](icm, buf, 0x340)` e recebe erro; o título segue com o valor padrão `0x6E`.
 
-## 43. Próximos passos naturais
+## 43. Fatos de referência sobre o desenho (e o que falta no LLE)
+
+- Fonte: a documentação do emulador HLE irmão (só como referência de fatos, nada de código copiado) descreve a Z-Wheel assim: o palco 3D (`CreateStageWidget`) desenha em GL ES num pbuffer de 640x330 e entrega pixels RGB565 por `eglGetColorBufferQUALCOMM`; ele pede as classes `0x01028E14` (OwnerDrawWidget do roller) e `0x01028E05`; o jogo registra retornos de desenho nos widgets (slot 16) e o conteúdo dos formulários pendura-se em itens `>= 0x5000` do acessador `0x01028E51`.
+- No nosso boot LLE o título **nunca pede** `0x01028E14` nem `0x01028E05` nem nada de EGL (lista completa de CLSIDs pedidos no boot: `0x0102FA3E` x23176, `0x01028E35` x26, `0x01001003` x24, `0x0103BD08` x17, `0x01012786` x17, `0x01028E2A` x16, `0x01028E19` x11, `0x010370A6` x10, `0x010551D0` x5, `0x0102C4E8` x5, `0x01028E3F` x5, `0x01001011` x5, e o resto com 4 ou menos). Ou seja, a montagem do menu principal e do palco não é alcançada: `tectoy+0x22D00..0x23400` tem cobertura zero.
+- Como o LLE tem o `widgets.mod` real (XIP), a pintura dos widgets existe; o que falta é (a) a montagem do menu chegar ao palco/OwnerDraw e (b) algo que dispare o desenho do contêiner raiz. A ordem natural de trabalho: descobrir onde a montagem do menu para (cobertura de `tectoymain.c`) e só depois o gatilho de pintura.
+
+## 44. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
