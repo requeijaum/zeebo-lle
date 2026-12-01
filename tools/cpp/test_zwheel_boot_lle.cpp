@@ -1676,7 +1676,22 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 u16 info[6] = {0, 0, 0, 0, 0, 0};   // 12 bytes: o chamador so reserva sp+4..sp+0xF
                 if (const char* isz = std::getenv("ZWHEEL_LLE_IMG_INFO_SIZE")) {   // "WxH" (experimento)
                     unsigned iw = 0, ih = 0;
-                    if (std::sscanf(isz, "%ux%u", &iw, &ih) == 2) { info[0] = static_cast<u16>(iw); info[1] = static_cast<u16>(ih); }
+                    if (std::sscanf(isz, "%ux%u", &iw, &ih) == 2) { info[0] = static_cast<u16>(iw); info[1] = static_cast<u16>(ih); info[2] = 256; info[4] = static_cast<u16>(iw); }
+                }
+                else {
+                    // Padrao: cabecalho do GIF de abertura (logical screen), se estiver no VFS; o
+                    // arquivo tem 1 quadro (640x480, 256 cores), entao cxFrame = cx (imagem estatica).
+                    for (const auto& kv : h->vfs) {
+                        const auto& g = kv.second;
+                        if (kv.first.size() >= 15 && kv.first.rfind("opening_low.gif") == kv.first.size() - 15 &&
+                            g.size() > 13 && g[0] == 'G' && g[1] == 'I' && g[2] == 'F') {
+                            info[0] = static_cast<u16>(g[6] | (g[7] << 8));
+                            info[1] = static_cast<u16>(g[8] | (g[9] << 8));
+                            info[2] = (g[10] & 0x80) ? static_cast<u16>(2u << (g[10] & 7)) : 0;
+                            info[4] = info[0];
+                            break;
+                        }
+                    }
                 }
                 uc_mem_write(uc, r1, info, sizeof(info));
                 out = 0;

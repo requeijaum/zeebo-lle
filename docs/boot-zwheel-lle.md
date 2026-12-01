@@ -481,7 +481,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Ou seja, o caminho padrão (0x0) é o caminho de **falha silenciosa** da animação: o boot só prossegue porque o harness não entrega imagem. Para um caminho real de sucesso o harness precisa (a) fornecer o GIF `opening_low.gif` com `AEEImageInfo` verdadeiro (largura, altura, nº de quadros, animado) e (b) chamar o callback registrado em `IImage::Notify` (slot 10, `0x1603D484`) a cada quadro, no tempo do GIF, e uma última vez ao terminar. Sem esse decodificador/temporizador a animação de sucesso não pode ser exercitada.
 - Pendente: ler o cabeçalho do GIF no VFS (dimensões, nº de quadros e atrasos por bloco de controle gráfico), fixar o formato de `AEEImageInfo` usado pelo wrapper (campo de quadros, `cxFrame`) e implementar `Notify` por quadro; só então comparar o fluxo com o caminho de falha.
 
-## 57. Próximos passos naturais
+## 57. O GIF de abertura é estático; `GetInfo` agora devolve o cabeçalho real
+
+- `opening_low.gif` (30123 B, `GIF89a`) tem **um único quadro**: tela lógica 640x480, tabela de cores global de 256 entradas (`0xF7`), um bloco de controle gráfico com atraso 0. Não é animação; a seção 56 supunha vários quadros.
+- O `16` de `quadro=16` na seção 56 vinha de `cxFrame` ≠ `cx` na estrutura devolvida (`info[4]` zerado ou 16 contra `cx=16`...): o wrapper trata `cxFrame != cx` como GIF com vários quadros. Com `cx = cxFrame = 640` (imagem estática) a animação termina (`estado=3`) e o fluxo é o do caminho completo (`eventos=57` com `FAKE_MIF=1`, `61` sem).
+- O `GetInfo` do `IImage` chamado de widgets agora lê o cabeçalho de `opening_low.gif` no VFS (`cx`, `cy`, `nColors`, `cxFrame = cx`) e só devolve zeros se o arquivo não existir; `ZWHEEL_LLE_IMG_INFO_SIZE=WxH` (agora também com 256 cores e `cxFrame = W`) continua como experimento. O layout `{cx, cy, nColors, bAnimated, cxFrame}` em `int16` é inferido (o `cxFrame` em `+8` e o `cy` em `+2` são os campos que o código lê).
+- Medido, boot padrão (`FAKE_MIF=0`): `PASS draws=1483 timers=169 textos=2 eventos=61`, 286 `Update`; com `FAKE_MIF=1`: `draws=1543 timers=192 textos=2 eventos=57`. A animação deixou de ser "falha silenciosa": o estado 3 é agora a conclusão de uma imagem estática.
+
+## 58. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
