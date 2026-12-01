@@ -273,7 +273,8 @@ struct Harness {
     u32 tail_n = 0;
     u32 prev_pc = 0;
     int avf_log = 0;
-    u32 img_pfn = 0, img_user = 0;
+    u32 img_pfn = 0, img_user = 0, img_obj = 0;
+    std::map<u32, std::string> img_paths;   // objeto IImage -> caminho pedido a LoadImage
     int spin_log = 0, spin_n = 0, list_n = 0, cw_n = 0, tx_n = 0;
     bool win_on = false;
     u32 win_prev = 0, win_n = 0;
@@ -1416,7 +1417,17 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 h->opened_all.push_back(raw);
                 if (g_verbose) std::printf("    [LoadImage] '%s' -> %s\n", raw.c_str(), has ? "IImage" : "AUSENTE");
                 if (!has) h->missed.push_back(raw);
-                out = has ? IIMG_OBJ : 0;
+                if (has && !std::getenv("ZWHEEL_LLE_ONE_IMAGE")) {
+                    // um objeto IImage por LoadImage (mesma vtable), para o stub saber de que arquivo vem
+                    const u32 n = static_cast<u32>(h->img_paths.size());
+                    const u32 obj = 0x2f005800u + 0x10u * (n % 64u);
+                    const u32 vt = IIMG_VT;
+                    uc_mem_write(uc, obj, &vt, 4);
+                    h->img_paths[obj] = raw;
+                    out = obj;
+                } else {
+                    out = has ? IIMG_OBJ : 0;
+                }
                 break;
             }
             if (slot == 36) {  // Resume(this, AEECallback* pcb): pfnNotify(+0x10)/pNotifyData(+0x14)
@@ -1819,17 +1830,22 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 // Sem decodificador o stub devolve tamanho 0 x 0 (antes deixava lixo de pilha, que
                 // virava 0x06A0 x 0x2F00 no SetExtent). So vale para chamadas vindas do modulo de widgets:
                 // o titulo (GIF de abertura) muda de fluxo se receber 0 x 0. ZWHEEL_LLE_NO_IMG_INFO=1 desliga.
-                u16 info[6] = {0, 0, 0, 0, 0, 0};   // 12 bytes: o chamador so reserva sp+4..sp+0xF
+                u16 info[6] = {0, 0, 0, 0, 0, 0};   // 12 bytes: cx, cy, nColors, ?, cxFrame (o codigo le cy em +2 e cxFrame em +8)
                 if (const char* isz = std::getenv("ZWHEEL_LLE_IMG_INFO_SIZE")) {   // "WxH" (experimento)
                     unsigned iw = 0, ih = 0;
-                    if (std::sscanf(isz, "%ux%u", &iw, &ih) == 2) { info[0] = static_cast<u16>(iw); info[1] = static_cast<u16>(ih); info[2] = 256; info[4] = static_cast<u16>(iw); }
-                }
-                else {
-                    // Padrao: cabecalho do GIF de abertura (logical screen), se estiver no VFS; o
-                    // arquivo tem 1 quadro (640x480, 256 cores), entao cxFrame = cx (imagem estatica).
+                    if (std::sscanf(isz, "%ux%u", &iw, &ih) == 2) {
+                        info[0] = static_cast<u16>(iw); info[1] = static_cast<u16>(ih);
+                        info[2] = 256; info[4] = static_cast<u16>(iw);
+                    }
+                } else {
+                    // Padrao: cabecalho do GIF de abertura se este objeto veio dele (ou se nao ha
+                    // mapa por objeto); imagens sem arquivo (widgets.mif falso) ficam 0 x 0.
+                    const auto pit = h->img_paths.find(r0);
+                    const bool is_gif = pit == h->img_paths.end() ||
+                                        (pit->second.size() >= 15 && pit->second.rfind("opening_low.gif") == pit->second.size() - 15);
                     for (const auto& kv : h->vfs) {
                         const auto& g = kv.second;
-                        if (kv.first.size() >= 15 && kv.first.rfind("opening_low.gif") == kv.first.size() - 15 &&
+                        if (is_gif && kv.first.size() >= 15 && kv.first.rfind("opening_low.gif") == kv.first.size() - 15 &&
                             g.size() > 13 && g[0] == 'G' && g[1] == 'I' && g[2] == 'F') {
                             info[0] = static_cast<u16>(g[6] | (g[7] << 8));
                             info[1] = static_cast<u16>(g[8] | (g[9] << 8));
@@ -1856,7 +1872,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                             gif_decode_first(kv.second, gw, gh, gpix);
                     }
                 }
-                if (!gpix.empty()) {
+                const auto dpit = h->img_paths.find(r0);
+                const bool dgif = dpit == h->img_paths.end() ||
+                                  (dpit->second.size() >= 15 && dpit->second.rfind("opening_low.gif") == dpit->second.size() - 15);
+                if (!gpix.empty() && dgif) {
                     ++h->draws;
                     const int dx = static_cast<int>(r2), dy = static_cast<int>(r3);
                     for (int yy = 0; yy < gh; ++yy)
@@ -1873,6 +1892,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (slot == 10) {   // Notify(this, pfn=r1, pUser=r2): conclusao do decode
                 h->img_pfn = r1;
                 h->img_user = r2;
+                h->img_obj = r0;
                 out = 0;
                 break;
             }
@@ -2680,7 +2700,7 @@ int main() {
             const u32 info = 0x2f003f40u;
             const u16 inf[8] = {640, 480, 640, 1, 256, 0, 0, 0};   // cx cy cxFrame nFrames nColors
             uc_mem_write(uc, info, inf, sizeof(inf));
-            const u32 nrc = call_guest(&h, h.img_pfn, h.img_user, IIMG_OBJ, info, 0);
+            const u32 nrc = call_guest(&h, h.img_pfn, h.img_user, h.img_obj ? h.img_obj : IIMG_OBJ, info, 0);
             std::printf("INFO:img-notify — callback do IImage 0x%08x(user=0x%08x) -> rc=0x%08x\n",
                         h.img_pfn, h.img_user, nrc);
         }

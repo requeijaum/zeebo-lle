@@ -501,7 +501,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `IDisplay` raw slot 10 é `SetColor(this, tipo, RGBVAL)` (tipo 1 = texto); o harness guarda a cor do texto (padrão preto) e o `DrawText` a usa, com recorte do `SetClipRect`. O bloco branco anterior foi substituído pelos glifos.
 - `Update` 285 (`FAKE_MIF=1`): sobre o GIF de boas-vindas aparece a tela de instruções do Z-Pad, com o título `Z-Pad` em texto legível; ainda há o retângulo vermelho fino (borda do widget de imagem vazia) e o texto longo de instruções continua ausente (extent do widget vazio, seção 54). `PASS: draws=1556 timers=192 textos=2 eventos=57`.
 
-## 60. Próximos passos naturais
+## 60. Um objeto `IImage` por `LoadImage`
+
+- `LoadImage` agora devolve um objeto por chamada (`0x2F005800 + 0x10*n`, mesma vtable do `IImage`) e o harness guarda o caminho de cada um; `ZWHEEL_LLE_ONE_IMAGE=1` volta ao objeto único. `GetInfo` devolve o cabeçalho do `opening_low.gif` só para o objeto do GIF (0x0 para `widgets.mif` falso e para `tectoy_pt.brf`), e `DrawFrame` só copia o GIF no objeto do GIF; o `Notify` registra o objeto que o pediu.
+- O layout de `AEEImageInfo` no `GetInfo` continua `{cx, cy, nColors, ?, cxFrame}` com `cxFrame` em `+8` (confirmado de novo: a ordem `{cx, cy, cxFrame, nFrames, nColors}` usada no `Notify` deixa a animação em `estado=2`, `quadro=2`, e o boot sem texto; o callback do `Notify` usa outra estrutura).
+- Resultado: `FAKE_MIF=1` e `0` seguem o mesmo fluxo (`estado=3`, `textos=2`); `PASS draws=1546 eventos=57`. O texto longo (432 caracteres) é medido, mas não gera `DrawText`; o título `Z-Pad` sim. Hipótese (não verificada): o texto longo é desenhado pela fonte do btfe (glifos em bitmap por um `IBitmap`/`BrewDC`, depois `BitBlt`), e não pelo `DrawText` do `IDisplay`.
+
+## 61. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
