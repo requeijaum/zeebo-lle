@@ -336,7 +336,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Novo pedido ao stub: **`0x010551D0`** (5 vezes), além de `0x0106C411` (HID). `widgets.mif` continua ausente (`0x01028E26` falha sem `ZWHEEL_LLE_FAKE_MIF=1`).
 - Ainda 0 pixels e `IDisplay` sem desenho (`0:4 1:3 16:1 18:3 19:3`): a próxima falta é a classe `0x010551D0`.
 
-## 36. Próximos passos naturais
+## 36. `0x010551D0` é o `IDisplay`; o `GetDestination` do btfe corrompia o objeto do BrewDC
+
+- `0x010551D0` é pedida pelo construtor do `BrewDC` do btfe (`0x10A202xx`, mensagem `Unable to create IDisplay needed to create IDIB for bliting glyphs`): é a classe do próprio `IDisplay`. O harness passa a devolver `IDISP_OBJ` (`ZWHEEL_LLE_NO_BTFE_DISPLAY=1` volta ao stub). Os pedidos ao stub caem para só `0x0106C411` (HID).
+- Com isso o título consegue obter as fontes (`0x1601F0B4` acha a fonte na tabela do applet), mas o objeto devolvido tinha o primeiro campo `1` em vez da vtable e o `AddRef` caía em `0x1606BF4C`. Causa: o btfe chama o **slot 4 do `IDisplay`** (`0x10A20024`, `blx [vtbl+0x10]` com `r1=&var` de pilha) como `GetDestination(this, IBitmap**)`, enquanto o harness tratava o slot 4 sempre como `MeasureTextEx` e gravava `1` em `*[sp]` (lixo de pilha que por acaso apontava para o objeto). O slot 4 agora trata `r1 >= 0x1000` como `GetDestination` e escreve `IBMP_OBJ`.
+- Próxima falha: widgets chama a `QueryInterface` do btfe (`0x10A203DA`) com `this = 0x2F002400` (o `IDisplay` do harness, que não é um `BrewDC`) e lê `this+0x10`/`this+8` (`0x10A203EC`, `0x11354DD6`). Ou o canvas dos widgets guarda o `IDisplay` onde esperaria o `BrewDC`, ou o `QueryInterface` do `IDisplay` do harness devolve o próprio objeto onde deveria devolver outro. Ainda não distingui.
+- `IDisplay` passa a receber slots 3 e 4 (`0:5 1:3 3:1 4:1 16:1 18:3 19:3`); ainda sem desenho e com 0 pixels.
+
+## 37. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

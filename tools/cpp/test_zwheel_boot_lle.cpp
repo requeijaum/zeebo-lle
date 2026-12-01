@@ -559,6 +559,27 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         uc_reg_write(uc, UC_ARM_REG_PC, &next);
         return;
     }
+    if (pc == 0x1606BF24u || pc == 0x1606BF28u) {   // wp=2 de 0x7b0a: obj->vtbl[8](&spec, &pFont)
+        u32 r3v = 0, spv = 0, outv = 0;
+        uc_reg_read(uc, UC_ARM_REG_R3, &r3v);
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_mem_read(uc, spv + 8, &outv, 4);
+        std::printf("    [get-font] %s obj/r0=0x%08x fn/r3=0x%08x r1=0x%08x [sp+8]=0x%08x\n",
+                    pc == 0x1606BF24u ? "chamada" : "retorno", r0, r3v, r1, outv);
+        if (pc == 0x1606BF28u && outv) {
+            u32 vt0 = 0, vtw[12] = {0};
+            uc_mem_read(uc, outv, &vt0, 4);
+            uc_mem_read(uc, vt0, vtw, sizeof(vtw));
+            u32 ow[8] = {0};
+            uc_mem_read(uc, outv, ow, sizeof(ow));
+            std::printf("    [get-font] obj@0x%08x:", outv);
+            for (u32 x : ow) std::printf(" %08x", x);
+            std::printf("\n");
+            std::printf("    [get-font] obj[0]=0x%08x vtbl:", vt0);
+            for (u32 x : vtw) std::printf(" %08x", x);
+            std::printf("\n");
+        }
+    }
     if ((pc == 0x11349596u || pc == 0x113495a4u) && h->tx_n < 60) {   // widgets: QI do item -> GetText
         ++h->tx_n;
         u32 vt = 0, fn = 0, iid_lit = 0, vt2 = 0;
@@ -937,6 +958,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 ++h->unhandled_clsids;
                 // Experimento: classe de fonte 0x01039989 (pedida pelo fabrica 0x103E20F5 de
                 // 0x0102F679..681) como objeto nulo (todo metodo devolve SUCCESS).
+                // 0x010551D0: pedida pelo BrewDC do btfe ("Unable to create IDisplay needed to
+                // create IDIB for bliting glyphs"): o proprio IDisplay do dispositivo.
+                if (clsid == 0x010551d0u && !std::getenv("ZWHEEL_LLE_NO_BTFE_DISPLAY")) {
+                    poke(r2, IDISP_OBJ);
+                    out = 0;
+                    break;
+                }
                 if (clsid == 0x01039989u && std::getenv("ZWHEEL_LLE_NULL_FONT")) {
                     poke(r2, IMED_OBJ);
                     out = 0;
@@ -1111,8 +1139,17 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 break;
             }
             if (slot == 4) {   // MeasureTextEx(this, font, txt, nChars, maxWidth, int* pnFits)
+                // btfe (0x10A20024) usa o MESMO slot como GetDestination(this, IBitmap** pp):
+                // r1 e um ponteiro de pilha, nao um AEEFont. Antes o stub de MeasureTextEx
+                // gravava 1 num ponteiro lixo de [sp] e corrompia o objeto do BrewDC.
+                if (r1 >= 0x1000u) {
+                    poke(r1, IBMP_OBJ);
+                    out = 0;
+                    break;
+                }
                 u32 sw[1] = {0};
                 uc_mem_read(uc, sp, sw, 4);
+                if (g_verbose) std::printf("    [IDisplay s4] r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x [sp]=0x%08x lr=0x%08x\n", r0, r1, r2, r3, sw[0], lr);
                 if (sw[0]) poke(sw[0], 1);
                 out = (r3 & 0xffffu) * 7u;
                 break;
