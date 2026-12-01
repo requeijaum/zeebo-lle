@@ -243,10 +243,13 @@ struct Harness {
     std::vector<u32> mcp_vt_fns;   // idem para o ZEEBOMCP (objeto OEM)
     std::vector<u32> mcp_vt_slots;
     int mcp_vt_hits = 0;
+    int trace16 = 0;
     int probe_depth = 0;           // aninhamento das sondas por modulo
     u32 probe_va = 0;              // faixa vigiada durante a sonda por modulo
     std::map<u32, int> probe_writes;   // offset -> quantas escritas
     std::map<u32, u32> clsid_calls;   // CLSID -> quantas vezes o applet pediu
+    std::map<u32, u32> stub_classes;  // CLSID -> quantas vezes caiu no stub
+    std::map<int, u32> unsupported_slots;  // (familia*64+slot) -> quantas vezes
     struct CiRec { u32 clsid, rc, obj, heap; };
     std::vector<CiRec> ci_log;        // sequencia de CreateInstance (para diff)
     std::vector<std::string> opened;      // fase corrente
@@ -488,6 +491,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         return;
     }
     if (pc == K_MUTEX_1 || pc == K_MUTEX_2 || pc == K_MUTEX_3) { finish(0); return; }
+    // Ponto de desenho do applet: bx r2 com r2=[vtable+0x40] do objeto em [r4+4].
+    if (pc == 0x16065394u) {
+        u32 o4 = 0, vt = 0, cal = 0, r4v = 0;
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_mem_read(uc, r4v + 4, &o4, 4);
+        if (o4 && uc_mem_read(uc, o4, &vt, 4) == UC_ERR_OK) uc_mem_read(uc, vt + 0x40, &cal, 4);
+        std::printf("    [draw-site] obj=[r4+4]=0x%08x vt=0x%08x slot16=0x%08x sp=0x%08x r5=0x%08x\n",
+                    o4, vt, cal, r1, r0);
+    }
 
     // ---------------- Objetos de plataforma ----------------
     if (pc < TRAMP_BASE || pc >= TRAMP_BASE + 4096u) return;
@@ -508,6 +520,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
 
     const int fam  = static_cast<int>(idx / kStride);
     const u32 slot = idx % kStride;
+    if (slot == 16u && std::getenv("ZWHEEL_LLE_ICM_RETRY") && h->trace16 < 12) {
+        ++h->trace16;
+        std::printf("    [slot16] fam=%d pc=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
+                    fam, pc, r0, r1, r2, r3, lr);
+    }
     u32 out = 0;
     ++h->call_hist[static_cast<u32>(fam) * 100u + slot];
 
@@ -577,6 +594,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                                         m.stem.c_str(), clsid, rc, got);
                         }
                         h->probe_va = 0;
+                        if (const char* tc = std::getenv("ZWHEEL_LLE_TRACE_CLS")) {
+                            if (static_cast<u32>(std::strtoul(tc, nullptr, 0)) == clsid) {
+                                std::printf("    [trace-cls] modulo=%-9s rc=0x%08x obj=0x%08x\n",
+                                            m.stem.c_str(), rc, got);
+                            }
+                        }
                         if (rc == 0 && got) {
                             poke(r2, got);
                             u32 ovt = 0;
@@ -608,6 +631,17 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (clsid == 0x01011810u) {   // ICM
                     out = call_guest(h, 0x10ca68d1u, ISHELL_OBJ, clsid, r2, 0);
                     u32 got = 0; uc_mem_read(uc, r2, &got, 4);
+                    // O ctor do ICM devolve 0 sem objeto quando chamado durante o
+                    // boot, mas funciona em qualquer ppObj depois. Se a primeira
+                    // tentativa nao produz objeto, tenta de novo: se o objeto
+                    // aparecer, o problema e estado, nao endereco.
+                    if (!got && !std::getenv("ZWHEEL_LLE_NO_ICM_RETRY")) {
+                        for (int t = 0; t < 2 && !got; ++t) {
+                            out = call_guest(h, 0x10ca68d1u, ISHELL_OBJ, clsid, r2, 0);
+                            uc_mem_read(uc, r2, &got, 4);
+                        }
+                        std::printf("    [icm-retry] obj=0x%08x rc=0x%08x\n", got, out);
+                    }
                     if (got && h->created.size() < 400) {
                         u32 ovt = 0; uc_mem_read(uc, got, &ovt, 4);
                         h->created.push_back({clsid, got, ovt, "APPS"});
@@ -632,6 +666,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 }
                 ++h->unhandled_clsids;
                 if (g_verbose) std::printf("    [STUB-CLASS] 0x%08x\n", clsid);
+                ++h->stub_classes[clsid];
                 out = 3;
                 break;
             }
@@ -721,6 +756,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 uc_mem_read(uc, sp, sw, 4);
                 if (sw[0]) poke(sw[0], 1);
                 out = (r3 & 0xffffu) * 7u;
+                break;
+            }
+            if (slot == 16) {   // devolve o bitmap do dispositivo (IBitmap do harness)
+                if (r1) poke(r1, IBMP_OBJ);
+                out = 0;
                 break;
             }
             if (slot == 19 || slot == 20) {   // SetClipRect(r1=AEERect*) / GetClipRect(r1=AEERect*)
@@ -924,6 +964,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         case F_IBITMAP: {
             if (slot <= 1) { out = 1; break; }
             if (slot == 2) { poke(r2, IBMP_OBJ); out = 0; break; }
+            if (slot == 13) {   // cria/obtem bitmap com o tamanho pedido
+                if (r1) poke(r1, IBMP_OBJ);
+                out = 0;
+                break;
+            }
             if (slot == 5) {
                 const u32 dims[3] = {640, 480, 16};
                 if (r1) uc_mem_write(uc, r1, dims, 12);
@@ -1051,6 +1096,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         u32 produced = 0;
         if (r2) uc_mem_read(uc, r2, &produced, 4);
         h->ci_log.push_back({r1, out, produced, h->heap_cur});
+        if (const char* tc = std::getenv("ZWHEEL_LLE_TRACE_CLS")) {
+            if (static_cast<u32>(std::strtoul(tc, nullptr, 0)) == r1) {
+                std::printf("    [trace-cls] clsid=0x%08x lr=0x%08x ppObj=0x%08x rc=0x%08x obj=0x%08x\n",
+                            r1, lr, r2, out, produced);
+            }
+        }
     }
     uc_reg_write(uc, UC_ARM_REG_R0, &out);
     uc_reg_write(uc, UC_ARM_REG_PC, &lr);
@@ -1630,6 +1681,23 @@ int main() {
                 }
             }
         }
+        // Varredura dos eventos OEM: o HandleEvent do tectoy manda 0x7B0C/0x7B0D/
+        // 0x7B10 para o ICM em pApplet+0x2C. Com ZWHEEL_LLE_OEM_SWEEP=1 esses
+        // eventos são entregues ao applet para ver se ele eletiva o form.
+        if (std::getenv("ZWHEEL_LLE_OEM_SWEEP")) {
+            for (u32 evt = 0x7B0Au; evt <= 0x7B16u; ++evt) {
+                for (u32 wp : {0u, 1u}) {
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, evt, wp, 0);
+                    pump();
+                    u32 a2c = 0, a3580 = 0;
+                    uc_mem_read(uc, h.p_applet + 0x2Cu, &a2c, 4);
+                    uc_mem_read(uc, h.p_applet + 0x3580u, &a3580, 4);
+                    std::printf("    [oem] evt=0x%04x wp=%u rc=0x%08x draws+%d icm=0x%08x active=0x%08x\n",
+                                evt, wp, rc, h.draws - before, a2c, a3580);
+                }
+            }
+        }
         // Varredura exploratória: com ZWHEEL_LLE_EVT_SWEEP=1, varre faixas de
         // AEEEvent e reporta qual delas faz o applet desenhar. Não é portão;
         // é instrumento de descoberta (usado para mapear o contrato do MCP).
@@ -1948,6 +2016,17 @@ int main() {
             for (const auto& [c, n] : h.clsid_calls) if (n > top_n) { top_n = n; top_cls = c; }
             std::printf("INFO:form-dispatch — applet chamou %d metodo(s) da vtable do RootForm "
                         "durante boot + bateria de eventos\n", h.form_vt_hits);
+            if (!h.stub_classes.empty()) {
+                u32 tot = 0;
+                for (const auto& [c, n2] : h.stub_classes) tot += n2;
+                std::string s0;
+                for (const auto& [c, n2] : h.stub_classes) {
+                    char b[32];
+                    std::snprintf(b, sizeof(b), " 0x%08x:%u", c, n2);
+                    s0 += b;
+                }
+                std::printf("INFO:stub-classes — %u pedido(s) cairam no stub:%s\n", tot, s0.c_str());
+            }
             std::printf("INFO:mcp-dispatch — applet chamou %d metodo(s) da vtable do ZEEBOMCP "
                         "(%zu slot(s) de codigo mapeados)\n", h.mcp_vt_hits, h.mcp_vt_fns.size());
             if (!h.probe_writes.empty()) {
@@ -1998,6 +2077,19 @@ int main() {
                 const u32 scratch = 0x2e0fd000u;
                 const u32 zero = 0;
                 uc_mem_write(uc, scratch, &zero, 4);
+                // Compara o ctor do ICM com tres ppObj diferentes: se o resultado
+                // depender do endereco, o problema nao e o construtor.
+                {
+                    const u32 z = 0;
+                    const u32 addrs[3] = {h.p_applet + 0x28u, 0x30040000u, 0x2e0fd000u};
+                    for (int ai = 0; ai < 3; ++ai) {
+                        uc_mem_write(uc, addrs[ai], &z, 4);
+                        const u32 r2c = call_guest(&h, 0x10ca68d1u, ISHELL_OBJ, 0x01011810u, addrs[ai], 0);
+                        u32 got = 0;
+                        uc_mem_read(uc, addrs[ai], &got, 4);
+                        std::printf("    [icm-addr] ppObj=0x%08x rc=0x%08x obj=0x%08x\n", addrs[ai], r2c, got);
+                    }
+                }
                 const u32 irc = call_guest(&h, 0x10ca68d1u, ISHELL_OBJ, 0x01011810u, scratch, 0);
                 u32 iobj = 0;
                 uc_mem_read(uc, scratch, &iobj, 4);
@@ -2006,6 +2098,22 @@ int main() {
                               "MCP via applet=%s; ICM ctor 0x10ca68d0 rc=0x%08x obj=0x%08x",
                               has(0x01006c05u) ? "objeto real" : "AUSENTE", irc, iobj);
                 check(has(0x01006c05u) && irc == 0 && iobj != 0, "oem-ctor", msg);
+
+                // Portão icm-created: o ICM que o applet pede em pApplet+0x28 tem
+                // de virar objeto real. O ctor devolve 0 sem objeto na primeira
+                // chamada (estado de boot) e funciona na repetição — o harness
+                // repete, e este portão trava a regressão.
+                {
+                    u32 icm_obj = 0;
+                    for (const auto& c : h.created) {
+                        if (c.clsid == 0x01011810u && c.obj) icm_obj = c.obj;
+                    }
+                    char m2[200];
+                    std::snprintf(m2, sizeof(m2),
+                                  "ICM (0x01011810) criado pelo applet: obj=0x%08x "
+                                  "(%u pedido(s) ao shell)", icm_obj, h.clsid_calls[0x01011810u]);
+                    check(icm_obj != 0, "icm-created", m2);
+                }
 
                 u32 icm_slot = 0, active_slot = 0;
                 if (h.p_applet) {
@@ -2029,7 +2137,10 @@ int main() {
             // Portão vfs-deps: todo arquivo que o applet pediu existe no VFS,
             // exceto a lista conhecida de ausentes do dump de 128 MB (eNAND).
             {
-                const char* known_missing[] = {"theme.bar", "fontsize.map"};
+                // tt_dlqueue.db e afins nao vem no pacote: o applet os cria na
+                // primeira execucao no aparelho (fila de download).
+                const char* known_missing[] = {"theme.bar", "fontsize.map",
+                                               "tt_dlqueue.db", "tt_dlqueue.db-journal"};
                 std::string unexpected;
                 for (const auto& m : h.missed) {
                     const std::string lo = lower_slash(m);

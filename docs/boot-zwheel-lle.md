@@ -177,7 +177,17 @@ O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele
 Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
 Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
 
-## 17. Próximos passos naturais
+## 17. ICM real: o contrato que faltava, e o caminho de pintura aberto
+
+O applet pede o ICM (`0x01011810`) uma vez, em `pApplet+0x28`, durante o boot. Medido: o construtor de APPS (`0x10CA68D0`) devolve **`rc=0` sem objeto** nessa primeira chamada.
+Três chamadas depois, com três `ppObj` diferentes (`pApplet+0x28`, heap, stack), ele cria normalmente (`0x30049D20`, `0x30049E18`, `0x30049F10`) — o problema é **estado de boot**, não o endereço.
+O harness repete a chamada quando o objeto não aparece (desligável com `ZWHEEL_LLE_NO_ICM_RETRY=1`). Efeito medido: ICM real (`0x30049CE8`), **5 objetos a mais** no boot (41 → 46) e `EVT_APP_START` completa.
+Portão novo `icm-created` trava isso: sem a repetição ele fica `RED`.
+Com o ICM real o `EVT_APP_START` entra na rotina de superfície em `tectoy.mod+0x65380`: chama `IDisplay` slot 16 (que devolve o bitmap do dispositivo), depois o slot 13 do bitmap com `0x280`×`0x1E0`, e grava **640 / 480 / 1280** em `form+0xB8 / +0xBC / +0xC0` (largura, altura, pitch RGB565).
+Ainda não há `DrawText`/`DrawRect`: `draws` continua 1 (o desenho sintético do portão), então a fábrica de superfície monta o descritor e o desenho propriamente dito acontece depois.
+Efeito colateral honesto: nesse caminho o applet abre `tt_dlqueue.db`, que não existe no pacote (é criado na primeira execução no aparelho) — entrou na lista de ausentes esperados do portão `vfs-deps`.
+
+## 18. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
