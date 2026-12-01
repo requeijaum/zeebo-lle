@@ -233,6 +233,7 @@ struct Harness {
     u32 watch_lo = 0, watch_hi = 0;
     int watch_hits = 0;
     int watch_limit = 40;
+    int active_writes = 0;
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
     std::vector<std::string> missed;
@@ -357,6 +358,42 @@ static std::string norm_vfs(const std::string& raw) {
         p = "fs:/mod/274755/" + rel;
     }
     return p;
+}
+
+// ---------------------------------------------------------------------------
+// Contêiner .bar (Resource Manager): magic 0x0011, registry de 8 B por recurso
+// {type u16, id u16, unk u16, entry_idx u16} e tabela de índices de 8 B
+// {offset u32, size u32} absolutos no arquivo. Formato validado contra 30 .bar
+// reais de 1.1.2_APPS.bin.
+// ---------------------------------------------------------------------------
+struct BarHit { u32 off = 0, size = 0; bool ok = false; };
+
+static BarHit bar_lookup(const std::vector<u8>& b, u32 res_id) {
+    BarHit hit;
+    if (b.size() < 0x20) return hit;
+    const u32 magic_hi = b[0] | (b[1] << 8);
+    if (magic_hi != 0x0011u) return hit;
+    auto rd16 = [&](size_t o) -> u32 { return static_cast<u32>(b[o] | (b[o + 1] << 8)); };
+    auto rd32 = [&](size_t o) -> u32 {
+        return static_cast<u32>(b[o]) | (static_cast<u32>(b[o + 1]) << 8) |
+               (static_cast<u32>(b[o + 2]) << 16) | (static_cast<u32>(b[o + 3]) << 24);
+    };
+    const u32 reg_cnt = rd16(6);
+    const u32 reg_off = rd32(8);
+    const u32 idx_off = rd32(16);
+    const u32 idx_cnt = rd32(20);
+    if (reg_off + reg_cnt * 8u > b.size() || idx_off + idx_cnt * 8u > b.size()) return hit;
+    for (u32 i = 0; i < reg_cnt; ++i) {
+        const u32 id  = rd16(reg_off + i * 8u + 2);
+        const u32 ent = rd16(reg_off + i * 8u + 6);
+        if (id != res_id || ent >= idx_cnt) continue;
+        const u32 off = rd32(idx_off + ent * 8u);
+        const u32 sz  = rd32(idx_off + ent * 8u + 4);
+        if (off >= b.size() || off + sz > b.size()) continue;
+        hit.off = off; hit.size = sz; hit.ok = true;
+        return hit;
+    }
+    return hit;
 }
 
 // ---------------------------------------------------------------------------
@@ -509,6 +546,44 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
+            if (slot == 17) {   // LoadResString(this, pszBase=r1, nResID=r2, AECHAR* buf=r3, nSize=[sp])
+                if (r3) { const u16 nul = 0; uc_mem_write(uc, r3, &nul, 2); }
+                out = 0;
+                break;
+            }
+            if (slot == 18) {   // LoadResData(this, pszResFile=r1, nResID=r2, ResType=r3)
+                const std::string raw = read_cstr(uc, r1);
+                const std::string key = norm_vfs(raw);
+                auto it = h->vfs.find(key);
+                if (it != h->vfs.end()) {
+                    const BarHit hit = bar_lookup(it->second, r2);
+                    if (hit.ok) {
+                        const u32 dst = alloc_heap(h, hit.size);
+                        if (dst) {
+                            uc_mem_write(uc, dst, it->second.data() + hit.off, hit.size);
+                            out = dst;
+                            if (g_verbose) {
+                                std::printf("    [LoadResData] '%s' id=%u -> %u B @0x%08x\n",
+                                            raw.c_str(), r2, hit.size, dst);
+                            }
+                        } else {
+                            out = 0;
+                        }
+                    } else {
+                        if (g_verbose) {
+                            std::printf("    [LoadResData] '%s' id=%u -> NAO ENCONTRADO\n",
+                                        raw.c_str(), r2);
+                        }
+                        out = 0;
+                    }
+                } else {
+                    if (g_verbose) {
+                        std::printf("    [LoadResData] '%s' -> arquivo ausente do VFS\n", raw.c_str());
+                    }
+                    out = 0;
+                }
+                break;
+            }
             if (slot == 11) {   // SetTimer(this, dwMsecs=r1, pfn=r2, pUser=r3)
                 h->timers.push_back({r1, r2, r3});
                 out = 0;
@@ -655,6 +730,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (!buf && (r2 & 0x0cu)) { h->vfs[key] = std::vector<u8>(); buf = &h->vfs[key]; }
                 h->opened.push_back(raw);
                 h->opened_all.push_back(raw);
+                if (g_verbose) {
+                    std::printf("    [OpenFile] '%s' mode=%u -> %s\n", raw.c_str(), r2,
+                                buf ? "HIT" : "MISS");
+                }
                 if (buf) {
                     h->last_fmgr_err = 0;
                     const u32 fobj = alloc_heap(h, 16);
@@ -939,6 +1018,18 @@ static void hook_mmio_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, 
 // Loga escritas na faixa vigiada (o objeto do form) com PC e offset.
 static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t value, void* ud) {
     auto* h = static_cast<Harness*>(ud);
+    // O applet guarda o widget/form ativo em pApplet+0x3580: qualquer escrita ali
+    // revela quem elege o form ativo.
+    if (h->p_applet && addr >= h->p_applet + 0x3580u && addr < h->p_applet + 0x3584u) {
+        u32 pc = 0, lr = 0;
+        uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+        uc_reg_read(uc, UC_ARM_REG_LR, &lr);
+        if (h->active_writes < 20) {
+            ++h->active_writes;
+            std::printf("    [active-write] pApplet+0x3580 = 0x%08llx pc=0x%08x lr=0x%08x\n",
+                        static_cast<unsigned long long>(value), pc, lr);
+        }
+    }
     if (addr < h->watch_lo || addr >= h->watch_hi) return;
     if (h->watch_hits >= h->watch_limit) return;
     u32 pc = 0, lr = 0;
@@ -1086,6 +1177,8 @@ int main() {
 
     uc_hook hk_code, hk_mmio, hk_unmapped, hk_applet;
     uc_hook_add(uc, &hk_code, UC_HOOK_CODE, reinterpret_cast<void*>(hook_code), &h, 1, 0);
+    uc_hook hk_w0;
+    uc_hook_add(uc, &hk_w0, UC_HOOK_MEM_WRITE, reinterpret_cast<void*>(hook_mem_write), &h, 1, 0);
     uc_hook_add(uc, &hk_mmio, UC_HOOK_MEM_READ, reinterpret_cast<void*>(hook_mmio_read), nullptr,
                 0xc5400000ull, 0xc5401000ull);
     uc_hook_add(uc, &hk_unmapped, UC_HOOK_MEM_UNMAPPED, reinterpret_cast<void*>(hook_mem_unmapped), nullptr,
@@ -1596,6 +1689,46 @@ int main() {
                           static_cast<u32>(h.pixels_written) - before_px, got);
             check(got == 0xF800u && h.pixels_written > static_cast<int>(before_px),
                   "framebuffer-sink", msg);
+
+            // Portão vfs-deps: todo arquivo que o applet pediu existe no VFS,
+            // exceto a lista conhecida de ausentes do dump de 128 MB (eNAND).
+            {
+                const char* known_missing[] = {"theme.bar", "fontsize.map"};
+                std::string unexpected;
+                for (const auto& m : h.missed) {
+                    const std::string lo = lower_slash(m);
+                    bool known = false;
+                    for (const char* k : known_missing) if (lo == k) known = true;
+                    if (!known) unexpected += " " + m;
+                }
+                char msg[240];
+                std::snprintf(msg, sizeof(msg),
+                              "%zu pedido(s) sem arquivo; inesperados:%s",
+                              h.missed.size(), unexpected.empty() ? " nenhum" : unexpected.c_str());
+                check(unexpected.empty(), "vfs-deps", msg);
+            }
+
+            // Portão bar-resdata: LoadResData (IShell slot 18) devolve um recurso
+            // real de fs:/sys/aeecontrols.bar, que vem do ROMFS do firmware.
+            {
+                const std::string path = "fs:/sys/aeecontrols.bar";
+                const u32 str_va = 0x2e0fe000u;
+                uc_mem_write(uc, str_va, path.c_str(), path.size() + 1);
+                const u32 tramp_rd = TRAMP_BASE + (fam_base(F_ISHELL) + 18u) * 4u;
+                const u32 ptr = call_guest(&h, tramp_rd, ISHELL_OBJ, str_va, 4, 0);
+                char payload[16] = {0};
+                bool ok = false;
+                if (ptr) {
+                    uc_mem_read(uc, ptr, payload, sizeof(payload) - 1);
+                    // Payload de bitmap começa com u16 de tamanho e depois o MIME.
+                    ok = std::string(payload + 2).rfind("image/", 0) == 0;
+                }
+                char msg[220];
+                std::snprintf(msg, sizeof(msg),
+                              "LoadResData('%s', id=4) -> 0x%08x payload='%s'",
+                              path.c_str(), ptr, payload + 2);
+                check(ok, "bar-resdata", msg);
+            }
 
             if (std::getenv("ZWHEEL_LLE_DUMP_PPM")) {
                 const char* out_path = "/tmp/zwheel_frame.ppm";
