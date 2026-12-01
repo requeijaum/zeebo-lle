@@ -343,7 +343,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Próxima falha: widgets chama a `QueryInterface` do btfe (`0x10A203DA`) com `this = 0x2F002400` (o `IDisplay` do harness, que não é um `BrewDC`) e lê `this+0x10`/`this+8` (`0x10A203EC`, `0x11354DD6`). Ou o canvas dos widgets guarda o `IDisplay` onde esperaria o `BrewDC`, ou o `QueryInterface` do `IDisplay` do harness devolve o próprio objeto onde deveria devolver outro. Ainda não distingui.
 - `IDisplay` passa a receber slots 3 e 4 (`0:5 1:3 3:1 4:1 16:1 18:3 19:3`); ainda sem desenho e com 0 pixels.
 
-## 37. Próximos passos naturais
+## 37. O slot 3 do `IDisplay` é registro de ouvinte, e o harness apagava a própria vtable
+
+- A falha da seção 36 não era a `QueryInterface`: um **sentinela** novo (`[SENTINELA]`, confere `[IDISP_OBJ] == IDISP_VT` a cada despacho de trampolim) mostrou `[IDISP_OBJ] = 4` na primeira chamada de `ISHELL_Resume` depois do `IDisplay` slot 3. Quem apagava a vtable era o stub `GetFontMetrics` do harness: o código de widgets (`0x11354DD0`) usa o slot 3 como `(this, struct*)` (registra um ouvinte no `IDisplay` obtido pela `QueryInterface` do `BrewDC`), e o stub gravava `12` e `4` em `r2`/`r3`, que ali eram ponteiros, e `r3 = IDISP_OBJ`.
+- Correção: o slot 3 só é métrica quando `r1 < 0x1000` (valor de `AEEFont`); com `r1` ponteiro devolve 0 sem escrever. Mesma regra já aplicada ao slot 4 (`GetDestination`).
+- Efeito: as duas falhas de leitura somem (sobra só a exceção da primeira chamada do ICM) e o `IDisplay` passa a receber `0:16 1:15 3:12 4:5 16:1 18:3 19:3`, ou seja, os widgets agora registram ouvintes e pedem o destino. Chamadas ao RootForm voltam a 400 (teto da medição) e eventos 57.
+- Ainda 0 pixels: não há `DrawText`/`FillRect`/`BitBlt`/`Update` no `IDisplay` nem escrita em `IBitmap` (`1:2 2:1 13:1`).
+
+## 38. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

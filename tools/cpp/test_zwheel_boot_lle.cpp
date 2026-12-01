@@ -732,6 +732,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     const u32 slot = idx % kStride;
     if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(slot)];
     if (fam == F_IBITMAP) ++h->bmp_slots[static_cast<int>(slot)];
+    {   // sentinela: a vtable dos objetos nativos nao pode ser apagada por ninguem
+        static bool warned = false;
+        u32 w0 = IDISP_VT;
+        uc_mem_read(h->uc, IDISP_OBJ, &w0, 4);
+        if (w0 != IDISP_VT && !warned) {
+            warned = true;
+            u32 lrv = 0;
+            uc_reg_read(h->uc, UC_ARM_REG_LR, &lrv);
+            std::printf("    [SENTINELA] [IDISP_OBJ]=0x%08x (esperado 0x%08x) ao despachar fam=%d slot=%u lr=0x%08x\n",
+                        w0, IDISP_VT, static_cast<int>(fam), static_cast<unsigned>(slot), lrv);
+        }
+    }
     if (fam == F_IFONT) ++h->font_slots[static_cast<int>(slot)];
     if (fam == F_ISHELL)   ++h->shell_slots[static_cast<int>(slot)];
     if (fam == F_ISHELL && (slot == 21) && h->shell_slot_log < 400) {
@@ -1132,7 +1144,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             // deslocamento verificado em IShell). Clip = 19/20, DrawText = 5,
             // DrawRect = 6, BitBlt = 7, Update = 8, GetDeviceBitmap = 17.
             if (slot <= 1) { out = 1; break; }
+            if (slot == 2) {   // QueryInterface: so o proprio IDisplay (IID desconhecido -> ECLASSNOTSUPPORT)
+                if (g_verbose) std::printf("    [IDisplay QI] iid=0x%08x lr=0x%08x\n", r1, lr);
+                if (std::getenv("ZWHEEL_LLE_DISPLAY_QI_SELF")) { poke(r2, IDISP_OBJ); out = 0; }
+                else { poke(r2, 0); out = 3; }
+                break;
+            }
             if (slot == 3) {   // GetFontMetrics(this, AEEFont, int* ascent, int* descent)
+                if (g_verbose) std::printf("    [IDisplay s3] r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", r0, r1, r2, r3, lr);
+                // widgets (0x11354DD0) usa este slot como registro de ouvinte: (this, struct*),
+                // com r1 = ponteiro. O stub de metricas gravava 12/4 em r2/r3, que ali sao
+                // ponteiros/objetos (apagava a vtable do IDisplay do harness).
+                if (r1 >= 0x1000u) { out = 0; break; }
                 poke(r2, 12);
                 poke(r3, 4);
                 out = 0;
