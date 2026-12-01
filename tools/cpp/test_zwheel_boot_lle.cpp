@@ -1,0 +1,1107 @@
+// test_zwheel_boot_lle.cpp — Bancada LLE do BOOT da Z-Wheel (App 274755,
+// CLSID 0x01070798) sobre o firmware 1.1.2_APPS.bin + tectoy.mod, sem nenhum
+// mock de classe BREW que já exista em ROM.
+//
+// O que este teste executa de verdade (Unicorn ARM, sem HLE de widget/isql):
+//   1. Mapeia os PT_LOAD de nand/1.1.2_APPS.bin e varre o diretório ConstFile
+//      ROMFS (VA 0x11424b9c..0x11424e64, 24 B por descritor).
+//   2. Executa o AEEMod_Load real de cada extensão XIP embutida
+//      (forms, widgets, isql, icontrols, imenu, framewidget, qcsans_ttf) e lê
+//      o ponteiro de IModule::CreateInstance em vtbl+8 de cada módulo.
+//   3. Fornece apenas o que NÃO está no binário (o "shell" L4/BREW): IShell,
+//      IDisplay, IFileMgr/IFile, IHeap, IFont, IBitmap, IEnv, ISignalCBFactory,
+//      IAppHistory, IGL/IEGL e a tabela AEEHelperFuncs (MALLOC/FREE/REALLOC/
+//      DBGPRINTF/GETUPTIMEMS/GETAPPINSTANCE/GET_ACTIVE_ISHELL). O timer de alta
+//      resolução (0xc5400000) e os mutexes de kernel do OKL4 são fronteiras
+//      explícitas: MMIO sintético e "cooperative single-thread".
+//   4. Carrega tectoy.mod em 0x16000000 (prefixo BREW [mod-8,-4]), roda o
+//      AEEMod_Load real, PrefsDB_Init (+0x530b4), IModule::CreateInstance
+//      (0x01070798) e por fim HandleEvent(EVT_APP_START = 0).
+//
+// Portões (OK:/RED: no stdout):
+//   romfs-constfile  178 descritores e os 7 stems XIP presentes
+//   xip-modules      CreateInstance nativo de forms/widgets/isql/ttf == 0
+//   vfs-title        tt_prefs.db / tectoy.cfg / uiconfig.xml abertos do título
+//   prefsdb          PrefsDB_Init == 0 e pISQLMgr != 0 (isql.mod real)
+//   applet-create    CreateInstance(0x01070798) == 0, pApplet != 0
+//   events           o applet enviou AEEEvent 0x7b0a a si mesmo na criação
+//   app-start        HandleEvent(EVT_APP_START) == 0
+//
+// Sem firmware ou sem o pacote do título (clean clone): exit 77 (SKIP honesto).
+//
+// Controles mutacionais (Makefile):
+//   -DZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR=1
+//     troca 0x01001002 (HEAP) por 0x01001003 (FILEMGR): isql.mod recebe IHeap
+//     no lugar de IFileMgr -> RED:prefsdb.
+//   -DZEEBO_ZWHEEL_BOOT_MUTANT_SEEK_RETURNS_OFFSET=1
+//     IFile::Seek devolve o novo offset em vez de AEE_SUCCESS -> RED:prefsdb.
+//   -DZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION=1
+//     IShell::CreateInstance só conhece os CLSIDs do harness e não delega aos
+//     módulos XIP de ROM -> RED:applet-create (prova que mockar as classes de
+//     ROM não é viável).
+
+#include <unicorn/unicorn.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+using u8  = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+
+namespace fs = std::filesystem;
+
+static int  g_fails   = 0;
+static bool g_verbose = std::getenv("ZWHEEL_LLE_VERBOSE") != nullptr;
+
+static void check(bool ok, const char* tag, const char* msg) {
+    if (ok) {
+        std::printf("OK:%s — %s\n", tag, msg);
+    } else {
+        std::printf("RED:%s — %s\n", tag, msg);
+        ++g_fails;
+    }
+}
+
+[[noreturn]] static void skip(const char* why) {
+    std::printf("SKIP: %s\n", why);
+    std::exit(77);
+}
+
+static bool read_file(const fs::path& p, std::vector<u8>* out) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    f.seekg(0, std::ios::end);
+    const std::streamoff sz = f.tellg();
+    if (sz <= 0) return false;
+    f.seekg(0, std::ios::beg);
+    out->resize(static_cast<size_t>(sz));
+    return static_cast<bool>(f.read(reinterpret_cast<char*>(out->data()), sz));
+}
+
+static u32 rd32(const u8* p) {
+    u32 v = 0;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+// ---------------------------------------------------------------------------
+// Endereços do firmware 1.1.2 (ver zeebo-wiki F4b / docs/plano_zwheel_lle.md)
+// ---------------------------------------------------------------------------
+static constexpr u32 CONSTFILE_DIR_START = 0x11424b9cu;
+static constexpr u32 CONSTFILE_DIR_END   = 0x11424e64u;  // terminador NULL
+static constexpr u32 CONSTFILE_EXPECTED  = 178u;
+static constexpr u32 AEE_HELPER_TABLE_VA = 0x10a7440cu;
+
+// AEEHelperFuncs: entradas usadas pelo código do applet/isql.
+static constexpr u32 H_MALLOC_1          = 0x10d6f944u;
+static constexpr u32 H_MALLOC_2          = 0x101c00f8u;
+static constexpr u32 H_MALLOC_3          = 0x105d7f1cu;
+static constexpr u32 H_FREE_1            = 0x11155878u;
+static constexpr u32 H_FREE_2            = 0x105d7e3cu;
+static constexpr u32 H_REALLOC           = 0x10d6f988u;
+static constexpr u32 H_DBGPRINTF         = 0x11155860u;
+static constexpr u32 H_GETAPPINSTANCE    = 0x10989592u;
+static constexpr u32 H_GET_ACTIVE_ISHELL = 0x10b9c634u;
+static constexpr u32 H_GETUPTIMEMS_1     = 0x1130a3ecu;
+static constexpr u32 H_GETUPTIMEMS_2     = 0x111554acu;
+// Mutexes de kernel OKL4/Iguana: cooperative single-thread => no-op honesto.
+static constexpr u32 K_MUTEX_1           = 0x11166e98u;
+static constexpr u32 K_MUTEX_2           = 0x11166e50u;
+static constexpr u32 K_MUTEX_3           = 0x1112fc08u;
+
+// Objetos de plataforma (endereços do harness, não do firmware).
+static constexpr u32 ISHELL_OBJ = 0x2f002000u, ISHELL_VT = 0x2f002100u;
+static constexpr u32 IDISP_OBJ  = 0x2f002400u, IDISP_VT  = 0x2f002500u;
+static constexpr u32 IFMGR_OBJ  = 0x2f002800u, IFMGR_VT  = 0x2f002900u;
+static constexpr u32 IFONT_OBJ  = 0x2f002a00u, IFONT_VT  = 0x2f002b00u;
+static constexpr u32 IENV_OBJ   = 0x2f002c00u, IENV_VT   = 0x2f002d00u;
+static constexpr u32 IBMP_OBJ   = 0x2f002e00u, IBMP_VT   = 0x2f002f00u;
+static constexpr u32 IHEAP_OBJ  = 0x2f003100u, IHEAP_VT  = 0x2f003300u;
+static constexpr u32 ISCB_OBJ   = 0x2f003400u, ISCB_VT   = 0x2f003500u;
+static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
+static constexpr u32 IFILE_VT   = 0x2f003800u;
+static constexpr u32 IGL_OBJ    = 0x2f003900u, IGL_VT    = 0x2f001a00u;
+static constexpr u32 IEGL_OBJ   = 0x2f003b00u, IEGL_VT   = 0x2f001c00u;
+static constexpr u32 IHIST_OBJ  = 0x2f003d00u, IHIST_VT  = 0x2f003e00u;
+static constexpr u32 APPCTX_OBJ = 0x2f003000u;
+static constexpr u32 TRAMP_BASE = 0x2f010000u;
+static constexpr u32 SENTINEL   = 0x2f00f000u;
+// Pilha do guest: 32 MB, topo em STACK_TOP. SQlite/forms usam frames grandes e
+// o shell reentra (SendEvent -> HandleEvent) durante a própria inicialização.
+static constexpr u32 STACK_BASE = 0x2c000000u;
+static constexpr u32 STACK_TOP  = 0x2e100000u;
+
+static constexpr u32 MOD_BASE = 0x16000000u;  // tectoy.mod + 0x00 (stub BREW v1)
+static constexpr u32 MOD_CODE = 0x16000200u;  // + 0x200 = AEEMod_Load real
+
+// Famílias: trampolim = base(fam) + slot.
+enum Fam : int {
+    F_ISHELL = 0, F_IDISPLAY, F_IFILEMGR, F_IFONT, F_IENV, F_IBITMAP,
+    F_ISCB, F_ISIG, F_IHEAP, F_IFILE, F_IHIST, F_IGL, F_IEGL
+};
+static constexpr u32 kStride = 64u;
+static constexpr u32 kGlSize = 96u;
+static u32 fam_base(int fam) {
+    if (fam == F_IGL)  return 11u * kStride;
+    if (fam == F_IEGL) return 11u * kStride + kGlSize;
+    return static_cast<u32>(fam) * kStride;
+}
+static u32 fam_vtbl(int fam) {
+    switch (fam) {
+        case F_ISHELL:  return ISHELL_VT;
+        case F_IDISPLAY: return IDISP_VT;
+        case F_IFILEMGR: return IFMGR_VT;
+        case F_IFONT:   return IFONT_VT;
+        case F_IENV:    return IENV_VT;
+        case F_IBITMAP: return IBMP_VT;
+        case F_ISCB:    return ISCB_VT;
+        case F_ISIG:    return ISIG_VT;
+        case F_IHEAP:   return IHEAP_VT;
+        case F_IHIST:   return IHIST_VT;
+        case F_IGL:     return IGL_VT;
+        case F_IEGL:    return IEGL_VT;
+        default:        return 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+struct RomfsEntry {
+    std::string path;
+    u32 path_va = 0, payload_sz = 0, prefix_sz = 0, total_sz = 0, data_va = 0;
+};
+
+struct ModuleSlot {
+    std::string stem;
+    u32 code_va  = 0;
+    u32 p_module = 0;
+    u32 ci_fn    = 0;   // IModule::CreateInstance (vtbl + 8)
+};
+
+struct Harness {
+    uc_engine* uc = nullptr;
+
+    std::vector<u8>        apps;
+    std::vector<RomfsEntry> romfs;
+    std::unordered_map<std::string, std::vector<u8>> vfs;  // chave minúscula
+    std::vector<ModuleSlot> mods;
+
+    u32 heap_cur = 0x30010000u;
+    u32 heap_lim = 0x31f00000u;
+    u32 uptime   = 1000u;
+
+    struct Handle { std::string key; size_t pos = 0; };
+    std::map<u32, Handle> handles;
+    int last_fmgr_err = 0;
+
+    u32 p_applet = 0;
+    u32 app_hevt = 0;
+
+    struct Ev { u32 cls, evt, wp, dwp; };
+    std::vector<Ev> events;
+    std::vector<std::string> opened;      // fase corrente
+    std::vector<std::string> opened_all;  // acumulado (todas as fases)
+    std::vector<std::string> missed;
+    int timers = 0;
+    int draws  = 0;
+    int gl_calls = 0;
+    int unhandled_clsids = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Mapa VA -> offset do arquivo (PT_LOAD do APPS)
+// ---------------------------------------------------------------------------
+struct Seg { u32 va, off, filesz, memsz; };
+struct ElfMap {
+    std::vector<Seg> segs;
+    bool rd32(u32 va, u32* out) const {
+        for (const auto& s : segs) {
+            if (va >= s.va && va + 4 <= s.va + s.filesz) { *out = 0; return true; }
+        }
+        return false;
+    }
+};
+
+static bool parse_elf(const std::vector<u8>& img, std::vector<Seg>* segs) {
+    if (img.size() < 52 || std::memcmp(img.data(), "\x7f" "ELF", 4) != 0) return false;
+    const u32 phoff = rd32(img.data() + 28);
+    u16 phent = 0, phnum = 0;
+    std::memcpy(&phent, img.data() + 42, 2);
+    std::memcpy(&phnum, img.data() + 44, 2);
+    for (u16 i = 0; i < phnum; ++i) {
+        const u8* p = img.data() + phoff + static_cast<u32>(i) * phent;
+        const u32 ptype  = rd32(p + 0);
+        const u32 poff   = rd32(p + 4);
+        const u32 pvaddr = rd32(p + 8);
+        const u32 filesz = rd32(p + 16);
+        const u32 memsz  = rd32(p + 20);
+        if (ptype == 1 && filesz > 0) segs->push_back({pvaddr, poff, filesz, memsz});
+    }
+    return !segs->empty();
+}
+
+static const u8* va_ptr(const std::vector<u8>& img, const std::vector<Seg>& segs, u32 va) {
+    for (const auto& s : segs) {
+        if (va >= s.va && va < s.va + s.filesz) return img.data() + s.off + (va - s.va);
+    }
+    return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+static u32 alloc_heap(Harness* h, u32 sz) {
+    const u32 aligned = (sz + 7u) & ~7u;
+    if (h->heap_cur + aligned > h->heap_lim) return 0;
+    const u32 res = h->heap_cur;
+    h->heap_cur += aligned;
+    std::vector<u8> zeros(aligned, 0);
+    uc_mem_write(h->uc, res, zeros.data(), zeros.size());
+    return res;
+}
+
+static std::string read_cstr(uc_engine* uc, u32 va) {
+    if (!va) return std::string();
+    char buf[256];
+    std::memset(buf, 0, sizeof(buf));
+    if (uc_mem_read(uc, va, buf, sizeof(buf) - 1) != UC_ERR_OK) return std::string();
+    return std::string(buf);
+}
+
+static std::string lower_slash(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c == '\\') c = '/';
+    }
+    return s;
+}
+
+static std::string norm_vfs(const std::string& raw) {
+    std::string p = lower_slash(raw);
+    if (p.size() < 4 || p.compare(0, 4, "fs:/") != 0) {
+        const std::string rel = (!p.empty() && p.front() == '/') ? p.substr(1) : p;
+        p = "fs:/mod/274755/" + rel;
+    }
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// Hook de código: helpers AEE + serviços de plataforma + MMIO do timer.
+// ---------------------------------------------------------------------------
+static u32 call_guest(Harness* h, u32 entry, u32 r0, u32 r1, u32 r2, u32 r3);
+
+static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
+    auto* h = static_cast<Harness*>(ud);
+    const u32 pc = static_cast<u32>(address);
+    u32 r0 = 0, r1 = 0, r2 = 0, r3 = 0, lr = 0, sp = 0;
+    uc_reg_read(uc, UC_ARM_REG_R0, &r0);
+    uc_reg_read(uc, UC_ARM_REG_R1, &r1);
+    uc_reg_read(uc, UC_ARM_REG_R2, &r2);
+    uc_reg_read(uc, UC_ARM_REG_R3, &r3);
+    uc_reg_read(uc, UC_ARM_REG_LR, &lr);
+    uc_reg_read(uc, UC_ARM_REG_SP, &sp);
+
+    auto finish = [&](u32 value) {
+        uc_reg_write(uc, UC_ARM_REG_R0, &value);
+        uc_reg_write(uc, UC_ARM_REG_PC, &lr);
+    };
+    auto poke = [&](u32 va, u32 v) {
+        if (va >= 0x2e000000u && va < 0x32000000u) uc_mem_write(uc, va, &v, 4);
+    };
+
+    // ---------------- AEEHelperFuncs ----------------
+    if (pc == H_MALLOC_1 || pc == H_MALLOC_2 || pc == H_MALLOC_3) { finish(alloc_heap(h, r0 & 0x7fffffffu)); return; }
+    if (pc == H_FREE_1 || pc == H_FREE_2) { finish(0); return; }
+    if (pc == H_REALLOC) {
+        const u32 sz = r1 & 0x7fffffffu;
+        if (!sz) { finish(0); return; }
+        const u32 dst = alloc_heap(h, sz);
+        if (dst && r0) {
+            std::vector<u8> tmp(sz > 65536u ? 65536u : sz, 0);
+            uc_mem_read(uc, r0, tmp.data(), tmp.size());
+            uc_mem_write(uc, dst, tmp.data(), tmp.size());
+        }
+        finish(dst);
+        return;
+    }
+    if (pc == H_DBGPRINTF) {
+        const std::string fmt = read_cstr(uc, r0);
+        if (g_verbose && !fmt.empty()) std::printf("    [DBG] %s\n", fmt.c_str());
+        finish(0);
+        return;
+    }
+    if (pc == H_GETAPPINSTANCE)    { finish(APPCTX_OBJ); return; }
+    if (pc == H_GET_ACTIVE_ISHELL) { finish(ISHELL_OBJ); return; }
+    if (pc == H_GETUPTIMEMS_1 || pc == H_GETUPTIMEMS_2) {
+        h->uptime += 4u;
+        finish(h->uptime);
+        return;
+    }
+    if (pc == K_MUTEX_1 || pc == K_MUTEX_2 || pc == K_MUTEX_3) { finish(0); return; }
+
+    // ---------------- Objetos de plataforma ----------------
+    if (pc < TRAMP_BASE || pc >= TRAMP_BASE + 4096u) return;
+    const u32 idx = (pc - TRAMP_BASE) / 4u;
+
+    if (idx >= fam_base(F_IEGL)) {
+        const u32 gslot = idx - fam_base(F_IEGL);
+        ++h->gl_calls;
+        if (gslot == 6 || gslot == 7 || gslot == 24) { poke(r2, 1); poke(r3, 1); }
+        finish(1);
+        return;
+    }
+    if (idx >= fam_base(F_IGL)) {
+        ++h->gl_calls;
+        finish(0);
+        return;
+    }
+
+    const int fam  = static_cast<int>(idx / kStride);
+    const u32 slot = idx % kStride;
+    u32 out = 0;
+
+    switch (fam) {
+        case F_ISHELL: {
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 2) {  // CreateInstance(this, clsid=r1, ppObj=r2)
+                const u32 clsid = r1;
+#if ZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR
+                if (clsid == 0x01001002u) { poke(r2, IFMGR_OBJ); out = 0; break; }
+                if (clsid == 0x01001003u) { poke(r2, IHEAP_OBJ); out = 0; break; }
+#endif
+                if (clsid == 0x01001001u || clsid == 0x0100102bu) { poke(r2, IDISP_OBJ);  out = 0; break; }
+                if (clsid == 0x01001003u) { poke(r2, IFMGR_OBJ);  out = 0; break; }
+                if (clsid == 0x01001002u) { poke(r2, IHEAP_OBJ);  out = 0; break; }
+                if (clsid == 0x0100104fu) { poke(r2, IHIST_OBJ);  out = 0; break; }
+                if (clsid == 0x01012786u || clsid == 0x01012787u || clsid == 0x01012788u) {
+                    poke(r2, IFONT_OBJ); out = 0; break;
+                }
+                if (clsid == 0x0102fa3eu || clsid == 0x01041207u) { poke(r2, ISCB_OBJ); out = 0; break; }
+                if (clsid == 0x0102eb51u || clsid == 0x0102f679u || clsid == 0x010127d4u) {
+                    poke(r2, IGL_OBJ); out = 0; break;
+                }
+                if (clsid == 0x0102eb52u || clsid == 0x01030852u || clsid == 0x0102f681u) {
+                    poke(r2, IEGL_OBJ); out = 0; break;
+                }
+                // Classe implementada por um módulo XIP real: delega ao CreateInstance
+                // nativo do módulo (comportamento do shell BREW).
+                bool ok = false;
+#if !ZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION
+                for (const auto& m : h->mods) {
+                    if (!m.p_module || !m.ci_fn) continue;
+                    const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, r2);
+                    u32 got = 0;
+                    uc_mem_read(uc, r2, &got, 4);
+                    if (rc == 0 && got) { out = 0; ok = true; break; }
+                }
+#endif
+                if (!ok) { ++h->unhandled_clsids; out = 3; }
+                break;
+            }
+            if (slot == 4) {  // GetDeviceInfo(this, AEEDeviceInfo* pdi=r1)
+                u16 dims[2] = {640, 480};
+                if (r1) uc_mem_write(uc, r1 + 4, dims, 4);
+                out = 0;
+                break;
+            }
+            if (slot == 11) { ++h->timers; out = 0; break; }   // SetTimer
+            if (slot == 21) {  // SendEvent(this, flags=r1, cls=r2, evt=r3, wp=[sp], dwp=[sp+4])
+                u32 wparam[2] = {0, 0};
+                uc_mem_read(uc, sp, wparam, 8);
+                h->events.push_back({r2, r3, wparam[0], wparam[1]});
+                if (r2 == 0x01070798u && h->p_applet && h->app_hevt) {
+                    out = call_guest(h, h->app_hevt, h->p_applet, r3, wparam[0], wparam[1]);
+                    break;
+                }
+                out = 1;
+                break;
+            }
+            out = 0;
+            break;
+        }
+        case F_IDISPLAY: {
+            if (slot <= 1) { out = 1; break; }
+            if (slot >= 4 && slot <= 7) { ++h->draws; out = 0; break; }
+            if (slot == 16) { poke(r1, IBMP_OBJ); out = 0; break; }   // GetDeviceBitmap
+            if (slot == 20) { poke(r1, IDISP_OBJ); out = 0; break; }  // Clone
+            out = 0;
+            break;
+        }
+        case F_IFILEMGR: {
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 2) {  // OpenFile(this, path=r1, mode=r2)
+                const std::string raw = read_cstr(uc, r1);
+                const std::string key = norm_vfs(raw);
+                auto it = h->vfs.find(key);
+                std::vector<u8>* buf = (it != h->vfs.end()) ? &it->second : nullptr;
+                if (!buf && (r2 & 0x0cu)) { h->vfs[key] = std::vector<u8>(); buf = &h->vfs[key]; }
+                h->opened.push_back(raw);
+                h->opened_all.push_back(raw);
+                if (buf) {
+                    h->last_fmgr_err = 0;
+                    const u32 fobj = alloc_heap(h, 16);
+                    const u32 vt = IFILE_VT;
+                    uc_mem_write(uc, fobj, &vt, 4);
+                    h->handles[fobj] = {key, 0};
+                    out = fobj;
+                } else {
+                    h->last_fmgr_err = 4;   // EFILENOEXISTS
+                    h->missed.push_back(raw);
+                    out = 0;
+                }
+                break;
+            }
+            if (slot == 3) {  // GetInfo(this, path=r1, AEEFileInfo* pi=r2) -> dwSize @ +8
+                const std::string key = norm_vfs(read_cstr(uc, r1));
+                auto it = h->vfs.find(key);
+                if (it != h->vfs.end()) {
+                    h->last_fmgr_err = 0;
+                    const u32 sz = static_cast<u32>(it->second.size());
+                    if (r2) uc_mem_write(uc, r2 + 8, &sz, 4);
+                    out = 0;
+                } else {
+                    h->last_fmgr_err = 4;
+                    out = 4;
+                }
+                break;
+            }
+            if (slot == 4) {  // Remove
+                h->vfs.erase(norm_vfs(read_cstr(uc, r1)));
+                h->last_fmgr_err = 0;
+                out = 0;
+                break;
+            }
+            if (slot == 7) {  // Test
+                const std::string key = norm_vfs(read_cstr(uc, r1));
+                out = h->vfs.count(key) ? 0u : 4u;
+                h->last_fmgr_err = static_cast<int>(out);
+                break;
+            }
+            if (slot == 8) {  // GetFreeSpace
+                poke(r1, 64u * 1024u * 1024u);
+                out = 32u * 1024u * 1024u;
+                break;
+            }
+            if (slot == 9) { out = static_cast<u32>(h->last_fmgr_err); break; }  // GetLastError
+            if (slot == 18) {  // ResolvePath(this, in=r1, out=r2, pnOutLen=r3)
+                const std::string full = norm_vfs(read_cstr(uc, r1));
+                if (r2) uc_mem_write(uc, r2, full.c_str(), full.size() + 1);
+                if (r3) { const u32 n = static_cast<u32>(full.size() + 1); uc_mem_write(uc, r3, &n, 4); }
+                out = 0;
+                break;
+            }
+            if (slot == 19) {  // CheckPathAccess(this, path=r1, desired=r2, pdwActual=r3)
+                poke(r3, r2);
+                out = 0;
+                break;
+            }
+            if (slot == 20) {  // EnumInit/EnumNext/EnumGetStat/EnumRelease (dir listing)
+                out = 0;
+                break;
+            }
+            out = 0;
+            break;
+        }
+        case F_IFONT: {
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 2) { poke(r2, 0); out = 3; break; }   // QueryInterface honesto
+            if (slot == 5) {                                   // GetInfo(this, AEEFontInfo* pfi=r1)
+                u16 asc_desc[2] = {12, 4};
+                if (r1) uc_mem_write(uc, r1, asc_desc, 4);
+                out = 0;
+                break;
+            }
+            out = 0;
+            break;
+        }
+        case F_IENV: {
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 4) { poke(r2, alloc_heap(h, r1)); out = 0; break; }  // ErrMalloc
+            if (slot == 5) {  // contexto: bloco cuja vtable é IEnv e +0x10 = AppContext
+                const u32 blk = alloc_heap(h, 0x48);
+                const u32 vt = IENV_VT, ctx = APPCTX_OBJ;
+                uc_mem_write(uc, blk, &vt, 4);
+                uc_mem_write(uc, blk + 0x10, &ctx, 4);
+                poke(r2, blk);
+                out = 0;
+                break;
+            }
+            out = 0;
+            break;
+        }
+        case F_IBITMAP: {
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 2) { poke(r2, IBMP_OBJ); out = 0; break; }
+            if (slot == 5) {
+                const u32 dims[3] = {640, 480, 16};
+                if (r1) uc_mem_write(uc, r1, dims, 12);
+                out = 0;
+                break;
+            }
+            if (slot == 6) { poke(r1, IBMP_OBJ); out = 0; break; }
+            out = 0;
+            break;
+        }
+        case F_ISCB: {   // AEECLSID_SIGNALCBFACTORY (0x0102fa3e)
+            if (slot <= 1) { out = 1; break; }
+            poke(r1, ISIG_OBJ); poke(r2, ISIG_OBJ); poke(r3, ISIG_OBJ);
+            out = 0;
+            break;
+        }
+        case F_ISIG: {
+            if (slot <= 1) { out = 1; break; }
+            out = 0;
+            break;
+        }
+        case F_IHEAP: {  // vtbl 0x113e0438 no APPS: Malloc/Realloc devolvem SUCCESS e escrevem *ppOut
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 2) {
+                const u32 p = alloc_heap(h, r1 & 0x7fffffffu);
+                if (r2 >= 0x2e000000u && r2 < 0x32000000u) { poke(r2, p); out = 0; }
+                else { out = p; }
+                break;
+            }
+            if (slot == 3) {
+                const u32 sz  = r2 & 0x7fffffffu;
+                const u32 dst = sz ? alloc_heap(h, sz) : 0;
+                if (dst && r1) {
+                    std::vector<u8> tmp(sz > 65536u ? 65536u : sz, 0);
+                    uc_mem_read(uc, r1, tmp.data(), tmp.size());
+                    uc_mem_write(uc, dst, tmp.data(), tmp.size());
+                }
+                if (r3 >= 0x2e000000u && r3 < 0x32000000u) { poke(r3, dst); out = 0; }
+                else { out = dst; }
+                break;
+            }
+            out = 0;
+            break;
+        }
+        case F_IFILE: {
+            auto it = h->handles.find(r0);
+            const bool have = it != h->handles.end();
+            if (slot <= 1) { out = 1; break; }
+            if (!have) { out = 0; break; }
+            auto& st = it->second;
+            auto& buf = h->vfs[st.key];
+            if (slot == 3) {  // Read(this, pDest=r1, dwCount=r2)
+                const size_t avail = st.pos < buf.size() ? buf.size() - st.pos : 0;
+                const size_t n = (r2 < avail) ? r2 : avail;
+                if (n) uc_mem_write(uc, r1, buf.data() + st.pos, n);
+                st.pos += n;
+                out = static_cast<u32>(n);
+                break;
+            }
+            if (slot == 5) {  // Write(this, pBuf=r1, dwCount=r2)
+                if (st.pos + r2 > buf.size()) buf.resize(st.pos + r2, 0);
+                std::vector<u8> tmp(r2, 0);
+                if (r2) uc_mem_read(uc, r1, tmp.data(), r2);
+                if (r2) std::memcpy(buf.data() + st.pos, tmp.data(), r2);
+                st.pos += r2;
+                out = r2;
+                break;
+            }
+            if (slot == 6) {  // GetInfo(this, AEEFileInfo* pi=r1): dwSize @ +8
+                const u32 sz = static_cast<u32>(buf.size());
+                if (r1) uc_mem_write(uc, r1 + 8, &sz, 4);
+                out = 0;
+                break;
+            }
+            if (slot == 9) {  // GetInfoEx(this, AEEFileInfoEx* pi=r1): dwSize @ +0x0c
+                const u32 sz = static_cast<u32>(buf.size());
+                if (r1) uc_mem_write(uc, r1 + 0x0c, &sz, 4);
+                out = 0;
+                break;
+            }
+            if (slot == 7) {  // Seek(this, seekType=r1, pos=r2) -> SUCCESS (0)
+                const int32_t rel = static_cast<int32_t>(r2);
+                int64_t np = static_cast<int64_t>(st.pos);
+                if (r1 == 0)      np = rel;
+                else if (r1 == 1) np = static_cast<int64_t>(buf.size()) + rel;
+                else              np = np + rel;
+                if (np < 0) np = 0;
+                st.pos = static_cast<size_t>(np);
+#if ZEEBO_ZWHEEL_BOOT_MUTANT_SEEK_RETURNS_OFFSET
+                out = static_cast<u32>(st.pos);   // mentira: BREW IFile_Seek devolve SUCCESS
+#else
+                out = 0;
+#endif
+                break;
+            }
+            out = 0;
+            break;
+        }
+        case F_IHIST: {  // AEECLSID_APPHISTORY (0x0100104f)
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 4) { out = 27; break; }   // Next(): fim do histórico
+            if (slot == 7) { poke(r1, 0x01070798u); out = 0; break; }
+            out = 0;
+            break;
+        }
+        default: {
+            if (slot <= 1) { out = 1; break; }
+            out = (slot == 2) ? 3u : 0u;
+            break;
+        }
+    }
+
+    uc_reg_write(uc, UC_ARM_REG_R0, &out);
+    uc_reg_write(uc, UC_ARM_REG_PC, &lr);
+    (void)fam_vtbl;
+}
+
+// ---------------------------------------------------------------------------
+// Chamada reentrante ao guest (CreateInstance, HandleEvent, SendEvent síncrono).
+// ---------------------------------------------------------------------------
+static constexpr size_t kMaxDepth = 24;
+static int g_depth = 0;
+
+static u32 call_guest(Harness* h, u32 entry, u32 r0, u32 r1, u32 r2, u32 r3) {
+    uc_engine* uc = h->uc;
+    if (!entry) return 0xffffffffu;
+    if (g_depth >= static_cast<int>(kMaxDepth)) return 0xffffffffu;
+
+    const int regs[] = {UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                        UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
+                        UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11,
+                        UC_ARM_REG_R12, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC};
+    u32 saved[16];
+    for (int i = 0; i < 16; ++i) uc_reg_read(uc, regs[i], &saved[i]);
+
+    // Reentrância usa a MESMA pilha do guest (frames reais se empilham); só a
+    // primeira chamada (SP fora da região) recebe o topo do stack do harness.
+    u32 sp = saved[13];
+    if (sp < STACK_BASE + 0x1000u || sp > STACK_TOP) sp = STACK_TOP - 0x1000u;
+    uc_reg_write(uc, UC_ARM_REG_SP, &sp);
+    const u32 sent = SENTINEL;
+    uc_reg_write(uc, UC_ARM_REG_LR, &sent);
+    uc_reg_write(uc, UC_ARM_REG_R0, &r0);
+    uc_reg_write(uc, UC_ARM_REG_R1, &r1);
+    uc_reg_write(uc, UC_ARM_REG_R2, &r2);
+    uc_reg_write(uc, UC_ARM_REG_R3, &r3);
+
+    ++g_depth;
+    const uc_err err = uc_emu_start(uc, entry, SENTINEL, 0, 60000000ull);
+    --g_depth;
+
+    u32 ret = 0xffffffffu;
+    if (err == UC_ERR_OK) {
+        uc_reg_read(uc, UC_ARM_REG_R0, &ret);
+    } else {
+        u32 pc = 0, sp_now = 0;
+        uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+        uc_reg_read(uc, UC_ARM_REG_SP, &sp_now);
+        if (g_verbose) std::printf("    [FAULT] entry=0x%08x err=%s pc=0x%08x sp=0x%08x depth=%d\n",
+                                   entry, uc_strerror(err), pc, sp_now, g_depth);
+        ret = 0xfffffffeu;
+    }
+    for (int i = 0; i < 16; ++i) uc_reg_write(uc, regs[i], &saved[i]);
+    return ret;
+}
+
+// ---------------------------------------------------------------------------
+static uint64_t g_mmio_ticks = 0;
+
+static void hook_mmio_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t, void*) {
+    ++g_mmio_ticks;
+    const u32 v = static_cast<u32>((g_mmio_ticks / 2) * 1000);  // par de leituras estável
+    uc_mem_write(uc, addr, &v, static_cast<size_t>(size));
+}
+
+static bool hook_mem_unmapped(uc_engine* uc, uc_mem_type, uint64_t addr, int, int64_t, void*) {
+    if (g_verbose) {
+        u32 pc = 0, lr = 0;
+        uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+        uc_reg_read(uc, UC_ARM_REG_LR, &lr);
+        std::printf("    [UNMAPPED] addr=0x%08llx pc=0x%08x lr=0x%08x\n",
+                    static_cast<unsigned long long>(addr), pc, lr);
+    }
+    return false;
+}
+
+// Captura o pApplet assim que AEEApplet_New retorna, para que o SendEvent
+// síncrono (AEEEvent 0x7b0a) disparado durante AEEApplet_Init seja entregue
+// ao HandleEvent do próprio applet, como o shell faz.
+static void hook_applet_capture(uc_engine* uc, uint64_t, uint32_t, void* ud) {
+    auto* h = static_cast<Harness*>(ud);
+    u32 r4 = 0;
+    uc_reg_read(uc, UC_ARM_REG_R4, &r4);
+    if (!r4) return;
+    u32 p = 0;
+    if (uc_mem_read(uc, r4, &p, 4) != UC_ERR_OK || !p) return;
+    // Só aceita ponteiros que caem no heap do harness: o hook dispara no meio
+    // de qualquer frame que passe por esse endereço.
+    if (p < 0x30000000u || p >= 0x32000000u) return;
+    h->p_applet = p;
+    u32 vt = 0;
+    if (uc_mem_read(uc, p, &vt, 4) == UC_ERR_OK && vt) {
+        u32 hevt = 0;
+        if (uc_mem_read(uc, vt + 8, &hevt, 4) == UC_ERR_OK) h->app_hevt = hevt;
+    }
+}
+
+int main() {
+    // ---------------- caminhos do material ----------------
+    const fs::path here = fs::current_path();
+    auto pick = [&](const std::vector<fs::path>& cands) -> fs::path {
+        for (const auto& c : cands) {
+            std::error_code ec;
+            if (fs::is_regular_file(c, ec) || fs::is_directory(c, ec)) return c;
+        }
+        return {};
+    };
+    const fs::path apps_path = pick({here / "../../nand/1.1.2_APPS.bin", here / "nand/1.1.2_APPS.bin",
+                                     "nand/1.1.2_APPS.bin"});
+    if (apps_path.empty()) skip("nand/1.1.2_APPS.bin ausente (clean clone)");
+
+    const fs::path title_dir = pick({
+        fs::path(std::getenv("HOME") ? std::getenv("HOME") : "") / ".Tuxality/Infuse/brew/mod/274755",
+        fs::path(std::getenv("HOME") ? std::getenv("HOME") : "") /
+            ".config/zeebx/cache/base-6da32f373dbddadb6c42131c9eb5d30816b7cc8690563b4d98fd3edfc60c0f0a/mod/274755",
+    });
+    if (title_dir.empty()) skip("pacote do titulo 274755 ausente (clean clone)");
+
+    const fs::path mod_path = title_dir / "tectoy.mod";
+    std::error_code ec;
+    if (!fs::is_regular_file(mod_path, ec)) skip("tectoy.mod ausente (clean clone)");
+
+    Harness h;
+
+    // ---------------- APPS.bin ----------------
+    if (!read_file(apps_path, &h.apps)) skip("APPS.bin ilegivel");
+    std::vector<Seg> segs;
+    if (!parse_elf(h.apps, &segs)) { std::printf("RED:firmware — APPS.bin nao e ELF valido\n"); return 1; }
+
+    if (uc_open(UC_ARCH_ARM, UC_MODE_ARM, &h.uc) != UC_ERR_OK) {
+        std::printf("RED:firmware — uc_open falhou\n");
+        return 1;
+    }
+    uc_engine* uc = h.uc;
+
+    for (const auto& s : segs) {
+        const u32 base = s.va & ~0xfffu;
+        const u32 end  = (s.va + (s.filesz > s.memsz ? s.filesz : s.memsz) + 0xfffu) & ~0xfffu;
+        uc_mem_map(uc, base, end - base, UC_PROT_ALL);
+        if (s.filesz) uc_mem_write(uc, s.va, h.apps.data() + s.off, s.filesz);
+    }
+
+    uc_mem_map(uc, 0xff000000u, 0x10000u, UC_PROT_ALL);   // UTCB / TLS L4e
+    uc_mem_map(uc, 0xc5400000u, 0x10000u, UC_PROT_ALL);   // timer de alta resolução
+    uc_mem_map(uc, STACK_BASE, STACK_TOP - STACK_BASE, UC_PROT_ALL); // stack
+    uc_mem_map(uc, 0x2f000000u, 0x00040000u, UC_PROT_ALL); // objetos/trampolins
+    uc_mem_map(uc, 0x30000000u, 0x02000000u, UC_PROT_ALL); // heap
+    uc_mem_map(uc, MOD_BASE - 0x1000u, 0x00200000u, UC_PROT_ALL); // tectoy.mod
+
+    // ---------------- TLS + ambiente ----------------
+    {
+        const u32 tls = 0x2f003200u, sub = 0x2f003220u, ienv = IENV_OBJ;
+        uc_mem_write(uc, 0xff000ff0u, &tls, 4);
+        uc_mem_write(uc, tls + 4, &sub, 4);
+        uc_mem_write(uc, sub + 8, &ienv, 4);
+    }
+
+    // ---------------- objetos de plataforma + trampolins ----------------
+    {
+        const struct { u32 obj, vt; } objs[] = {
+            {ISHELL_OBJ, ISHELL_VT}, {IDISP_OBJ, IDISP_VT}, {IFMGR_OBJ, IFMGR_VT},
+            {IFONT_OBJ, IFONT_VT},   {IENV_OBJ, IENV_VT},   {IBMP_OBJ, IBMP_VT},
+            {IHEAP_OBJ, IHEAP_VT},   {ISCB_OBJ, ISCB_VT},   {ISIG_OBJ, ISIG_VT},
+            {IGL_OBJ, IGL_VT},       {IEGL_OBJ, IEGL_VT},   {IHIST_OBJ, IHIST_VT},
+        };
+        for (const auto& o : objs) uc_mem_write(uc, o.obj, &o.vt, 4);
+        const u32 shell = ISHELL_OBJ, disp = IDISP_OBJ;
+        uc_mem_write(uc, APPCTX_OBJ + 0x0c, &shell, 4);
+        uc_mem_write(uc, APPCTX_OBJ + 0x14, &disp, 4);
+
+        const u32 bx_lr = 0xe12fff1eu;
+        for (u32 i = 0; i < 1024u; ++i) uc_mem_write(uc, TRAMP_BASE + i * 4u, &bx_lr, 4);
+
+        auto fill = [&](int fam, u32 vt, u32 nslots) {
+            for (u32 s = 0; s < nslots; ++s) {
+                const u32 t = TRAMP_BASE + (fam_base(fam) + s) * 4u;
+                uc_mem_write(uc, vt + s * 4u, &t, 4);
+            }
+        };
+        fill(F_ISHELL, ISHELL_VT, 64);
+        fill(F_IDISPLAY, IDISP_VT, 64);
+        fill(F_IFILEMGR, IFMGR_VT, 64);
+        fill(F_IFONT, IFONT_VT, 64);
+        fill(F_IENV, IENV_VT, 64);
+        fill(F_IBITMAP, IBMP_VT, 64);
+        fill(F_ISCB, ISCB_VT, 64);
+        fill(F_ISIG, ISIG_VT, 64);
+        fill(F_IHEAP, IHEAP_VT, 64);
+        fill(F_IHIST, IHIST_VT, 64);
+        fill(F_IGL, IGL_VT, kGlSize);
+        fill(F_IEGL, IEGL_VT, kGlSize);
+
+        // vtable de IFile: só um despachante (família F_IFILE não tem objeto fixo)
+        for (u32 s = 0; s < 64u; ++s) {
+            const u32 t = TRAMP_BASE + (fam_base(F_IFILE) + s) * 4u;
+            uc_mem_write(uc, IFILE_VT + s * 4u, &t, 4);
+        }
+    }
+
+    uc_hook hk_code, hk_mmio, hk_unmapped, hk_applet;
+    uc_hook_add(uc, &hk_code, UC_HOOK_CODE, reinterpret_cast<void*>(hook_code), &h, 1, 0);
+    uc_hook_add(uc, &hk_mmio, UC_HOOK_MEM_READ, reinterpret_cast<void*>(hook_mmio_read), nullptr,
+                0xc5400000ull, 0xc5401000ull);
+    uc_hook_add(uc, &hk_unmapped, UC_HOOK_MEM_UNMAPPED, reinterpret_cast<void*>(hook_mem_unmapped), nullptr,
+                1, 0);
+
+    // ---------------- ROMFS ConstFile ----------------
+    for (u32 va = CONSTFILE_DIR_START; va < CONSTFILE_DIR_END; va += 4u) {
+        const u8* sp = va_ptr(h.apps, segs, va);
+        if (!sp) break;
+        const u32 desc_va = rd32(sp);
+        if (!desc_va) break;
+        const u8* dp = va_ptr(h.apps, segs, desc_va);
+        if (!dp) continue;
+        RomfsEntry e;
+        e.path_va   = rd32(dp + 0);
+        e.payload_sz = rd32(dp + 8);
+        e.prefix_sz  = rd32(dp + 12);
+        e.total_sz   = rd32(dp + 16);
+        e.data_va    = rd32(dp + 20);
+        const u8* psp = va_ptr(h.apps, segs, e.path_va);
+        if (!psp) continue;
+        e.path = std::string(reinterpret_cast<const char*>(psp));
+        h.romfs.push_back(e);
+    }
+    check(h.romfs.size() == CONSTFILE_EXPECTED, "romfs-constfile",
+          "diretorio ConstFile do 1.1.2_APPS.bin tem 178 descritores");
+    if (h.romfs.size() != CONSTFILE_EXPECTED) {
+        std::printf("     (encontrados %zu)\n", h.romfs.size());
+    }
+
+    // VFS = ROMFS do firmware + diretório do título
+    for (const auto& e : h.romfs) {
+        const u8* d = va_ptr(h.apps, segs, e.data_va);
+        if (!d) continue;
+        std::vector<u8> blob;
+        if (e.total_sz > e.prefix_sz) {
+            blob.assign(d + e.prefix_sz, d + e.total_sz);
+        }
+        h.vfs[lower_slash(e.path)] = std::move(blob);
+    }
+    {
+        for (const auto& de : fs::recursive_directory_iterator(title_dir, ec)) {
+            if (!de.is_regular_file()) continue;
+            std::string rel = fs::relative(de.path(), title_dir).generic_string();
+            std::vector<u8> buf;
+            if (!read_file(de.path(), &buf)) continue;
+            h.vfs["fs:/mod/274755/" + lower_slash(rel)] = std::move(buf);
+        }
+        // Os mesmos recursos também aparecem sob o AppID privado.
+        std::vector<std::pair<std::string, std::vector<u8>>> dup;
+        for (const auto& kv : h.vfs) {
+            if (kv.first.rfind("fs:/mod/274755/", 0) == 0) {
+                dup.emplace_back("fs:/~0x01070798/" + kv.first.substr(16), kv.second);
+            }
+        }
+        for (auto& kv : dup) h.vfs[kv.first] = std::move(kv.second);
+        h.vfs["fs:/mod/274755/preloaded.cfg"]  = std::vector<u8>();
+        h.vfs["fs:/~0x01070798/preloaded.cfg"] = std::vector<u8>();
+    }
+
+    // ---------------- módulos XIP reais do firmware ----------------
+    const char* kXip[] = {"forms", "widgets", "isql", "icontrols", "imenu", "framewidget", "qcsans_ttf"};
+    int xip_found = 0;
+    for (const char* stem : kXip) {
+        // O diretório do .mod nem sempre repete o nome (qcsans_ttf vive em
+        // fs:/mod/btfe/), então casa pelo basename e deduplica por data_va.
+        const std::string want = std::string(stem) + ".mod";
+        const RomfsEntry* ent = nullptr;
+        u32 seen_va = 0;
+        for (const auto& e : h.romfs) {
+            if (e.prefix_sz != 8) continue;
+            const std::string lo = lower_slash(e.path);
+            const std::string base = lo.substr(lo.rfind('/') + 1);
+            if (base != want) continue;
+            bool dup = false;
+            for (const auto& m : h.mods) if (m.code_va == e.data_va + 8) dup = true;
+            if (dup) { seen_va = e.data_va; continue; }
+            ent = &e;
+            break;
+        }
+        (void)seen_va;
+        if (!ent) continue;
+        ++xip_found;
+
+        ModuleSlot m;
+        m.stem     = stem;
+        m.code_va  = ent->data_va + 8;           // [data_va]=0x10000, [data_va+4]=helper table
+        const u32 pp = 0x2e010000u;
+        const u32 zero = 0;
+        uc_mem_write(uc, pp, &zero, 4);
+        const u32 rc = call_guest(&h, m.code_va, ISHELL_OBJ, 0, pp, 0);
+        u32 pmod = 0, vt = 0;
+        uc_mem_read(uc, pp, &pmod, 4);
+        m.p_module = pmod;
+        if (rc == 0 && pmod) {
+            uc_mem_read(uc, pmod, &vt, 4);
+            if (vt) uc_mem_read(uc, vt + 8, &m.ci_fn, 4);
+        }
+        if (g_verbose) {
+            std::printf("    [MOD] %-12s code=0x%08x rc=%u pModule=0x%08x CreateInstance=0x%08x\n",
+                        stem, m.code_va, rc, m.p_module, m.ci_fn);
+        }
+        h.mods.push_back(m);
+    }
+    check(xip_found == 7, "romfs-constfile", "7 modulos XIP embutidos (forms/widgets/isql/icontrols/imenu/framewidget/qcsans_ttf)");
+
+    // Instancia classes nativas de ROM: prova que os módulos XIP estão vivos.
+    {
+        struct Probe { const char* name; u32 clsid; };
+        const Probe probes[] = {
+            {"forms (0x01028e51)",    0x01028e51u},
+            {"widgets (0x01028e35)",  0x01028e35u},
+            {"widgets (0x01028e2a)",  0x01028e2au},
+            {"widgets (0x01028e14)",  0x01028e14u},
+            {"isql (0x0102c4e8)",     0x0102c4e8u},
+        };
+        for (const auto& p : probes) {
+            bool ok = false;
+            for (const auto& m : h.mods) {
+                if (!m.p_module || !m.ci_fn) continue;
+                const u32 pp = 0x2e010020u;
+                const u32 zero = 0;
+                uc_mem_write(uc, pp, &zero, 4);
+                const u32 rc = call_guest(&h, m.ci_fn, m.p_module, ISHELL_OBJ, p.clsid, pp);
+                u32 obj = 0;
+                uc_mem_read(uc, pp, &obj, 4);
+                if (rc == 0 && obj) { ok = true; break; }
+            }
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "CreateInstance nativo de %s", p.name);
+            check(ok, "xip-modules", msg);
+        }
+    }
+
+    // ---------------- tectoy.mod: AEEMod_Load ----------------
+    {
+        std::vector<u8> mod;
+        if (!read_file(mod_path, &mod)) skip("tectoy.mod ilegivel");
+        uc_mem_write(uc, MOD_BASE, mod.data(), mod.size());
+        const u32 pfx_lo = 0x00010000u, pfx_hi = AEE_HELPER_TABLE_VA;
+        uc_mem_write(uc, MOD_BASE - 8u, &pfx_lo, 4);
+        uc_mem_write(uc, MOD_BASE - 4u, &pfx_hi, 4);
+
+        const u32 pp = 0x2e010040u, zero = 0;
+        uc_mem_write(uc, pp, &zero, 4);
+        const u32 rc = call_guest(&h, MOD_BASE, ISHELL_OBJ, 0, pp, 0);
+        u32 pmod = 0, vt = 0, ci = 0;
+        uc_mem_read(uc, pp, &pmod, 4);
+        if (pmod) {
+            uc_mem_read(uc, pmod, &vt, 4);
+            if (vt) uc_mem_read(uc, vt + 8, &ci, 4);
+        }
+        check(rc == 0 && pmod != 0 && ci != 0, "xip-modules",
+              "AEEMod_Load real de tectoy.mod publica IModule::CreateInstance");
+        if (!(rc == 0 && pmod && ci)) {
+            std::printf("     rc=%u pModule=0x%08x CreateInstance=0x%08x\n", rc, pmod, ci);
+            std::printf("total fails=%d\n", g_fails);
+            return 1;
+        }
+        h.mods.push_back({"tectoy", MOD_BASE, pmod, ci});
+
+        // ---------------- PrefsDB_Init (+0x530b4) ----------------
+        {
+            const u32 prefs = alloc_heap(&h, 0x600);
+            h.opened.clear();
+            h.missed.clear();
+            const u32 fn = MOD_CODE + (0x530b4u - 0x10200u);
+            const u32 prc = call_guest(&h, fn, prefs, ISHELL_OBJ, 0, 0);
+            u32 mgr = 0, conn = 0;
+            uc_mem_read(uc, prefs + 4, &mgr, 4);
+            uc_mem_read(uc, prefs + 8, &conn, 4);
+
+            bool saw_db = false;
+            for (const auto& o : h.opened) {
+                const std::string lo = lower_slash(o);
+                if (lo == "tt_prefs.db") saw_db = true;
+            }
+            check(prc == 0 && mgr != 0, "prefsdb",
+                  "PrefsDB_Init == 0 e pISQLMgr != 0 (isql.mod + IFile/IFileMgr reais)");
+            if (!saw_db && g_verbose) std::printf("    (PrefsDB_Init nao abriu tt_prefs.db)\n");
+        }
+
+        // ---------------- CreateInstance(0x01070798) ----------------
+        h.p_applet = 0;
+        h.app_hevt = 0;
+        h.events.clear();
+        h.opened.clear();
+        h.missed.clear();
+
+        // Despacha o SendEvent(0x7b0a) síncrono para o applet logo que o
+        // AEEApplet_New publica o ponteiro, como o shell faz.
+        uc_hook_add(uc, &hk_applet, UC_HOOK_CODE,
+                    reinterpret_cast<void*>(hook_applet_capture), &h,
+                    static_cast<uint64_t>(MOD_CODE) + 0x1080u,
+                    static_cast<uint64_t>(MOD_CODE) + 0x1084u);
+
+        const u32 pp_app = 0x2e010060u, zero2 = 0;
+        uc_mem_write(uc, pp_app, &zero2, 4);
+        const u32 rc_ci = call_guest(&h, ci, pmod, ISHELL_OBJ, 0x01070798u, pp_app);
+        u32 p_app = 0;
+        uc_mem_read(uc, pp_app, &p_app, 4);
+        if (!p_app) p_app = h.p_applet;
+        if (p_app) {
+            u32 vt2 = 0, hevt = 0;
+            uc_mem_read(uc, p_app, &vt2, 4);
+            if (vt2) uc_mem_read(uc, vt2 + 8, &hevt, 4);
+            h.p_applet = p_app;
+            h.app_hevt = hevt;
+        }
+
+        char msg[200];
+        std::snprintf(msg, sizeof(msg),
+                      "CreateInstance(0x01070798) == 0 (rc=%u) e pApplet=0x%08x com HandleEvent=0x%08x",
+                      rc_ci, h.p_applet, h.app_hevt);
+        check(rc_ci == 0 && h.p_applet != 0 && h.app_hevt >= MOD_CODE &&
+                  h.app_hevt < MOD_BASE + 0x200000u, "applet-create", msg);
+
+        int evt_7b0a = 0;
+        for (const auto& e : h.events) if (e.evt == 0x7b0au) ++evt_7b0a;
+        std::snprintf(msg, sizeof(msg),
+                      "applet enviou %d evento(s) AEEEvent 0x7b0a a si mesmo na criacao", evt_7b0a);
+        check(evt_7b0a > 0, "events", msg);
+
+        if (h.p_applet && h.app_hevt) {
+            const u32 src = call_guest(&h, h.app_hevt, h.p_applet, 0, 0, 0);  // EVT_APP_START
+            std::snprintf(msg, sizeof(msg), "HandleEvent(EVT_APP_START) == 0 (rc=%u)", src);
+            check(src == 0, "app-start", msg);
+        } else {
+            check(false, "app-start", "sem pApplet/HandleEvent para iniciar o applet");
+        }
+
+        // VFS do título: os três arquivos de configuração reais de 274755 são
+        // abertos entre a criação do applet e o EVT_APP_START.
+        {
+            bool ok_db = false, ok_cfg = false, ok_ui = false;
+            for (const auto& o : h.opened_all) {
+                const std::string lo = lower_slash(o);
+                if (lo == "tt_prefs.db")  ok_db = true;
+                if (lo == "tectoy.cfg")   ok_cfg = true;
+                if (lo == "uiconfig.xml") ok_ui = true;
+            }
+            char msg[220];
+            std::snprintf(msg, sizeof(msg),
+                          "tt_prefs.db=%d tectoy.cfg=%d uiconfig.xml=%d abertos pelo VFS do titulo",
+                          ok_db ? 1 : 0, ok_cfg ? 1 : 0, ok_ui ? 1 : 0);
+            // tectoy.cfg só é lido quando o applet cai no caminho legado de
+            // configuração (sem prefs SQLite utilizável); por isso ele é
+            // reportado, mas o portão exige as duas fontes que sempre ocorrem.
+            check(ok_db && ok_ui, "vfs-title", msg);
+        }
+    }
+
+    std::printf("\n%s: totals draws=%d timers=%d gl=%d eventos=%zu\n",
+                g_fails ? "FAIL" : "PASS", h.draws, h.timers, h.gl_calls, h.events.size());
+    return g_fails ? 1 : 0;
+}

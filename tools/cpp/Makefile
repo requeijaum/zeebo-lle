@@ -1209,6 +1209,38 @@ test-zwheel-parsers-lle: test_zwheel_parsers_lle
 	  echo "FAIL: mutante NO_RELOC_PFX nao reprovou em aeemod-load"; printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante NO_RELOC_PFX fica vermelho em aeemod-load"
 
+# Tier B/A-skip: cadeia de BOOT da Z-Wheel em LLE. Mapeia os PT_LOAD de
+# nand/1.1.2_APPS.bin, executa o AEEMod_Load real das 7 extensões XIP de ROM
+# (forms/widgets/isql/icontrols/imenu/framewidget/qcsans_ttf), carrega
+# tectoy.mod e roda PrefsDB_Init, IModule::CreateInstance(0x01070798) e
+# HandleEvent(EVT_APP_START). Exit 77 (SKIP) sem firmware/título.
+test_zwheel_boot_lle: test_zwheel_boot_lle.cpp
+	$(CXX) $(CXXFLAGS) -o $@ test_zwheel_boot_lle.cpp -lunicorn
+
+test-zwheel-boot-lle: test_zwheel_boot_lle
+	@./test_zwheel_boot_lle; rc=$$?; \
+	if [ $$rc -eq 77 ]; then echo "test-zwheel-boot-lle: SKIP (exit 77, firmware/titulo ausentes)"; exit 0; fi; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn; \
+	out=$$(./test_zwheel_boot_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_boot_lle_mutant; \
+	if [ $$mrc -eq 77 ]; then echo "test-zwheel-boot-lle: SKIP mutante"; exit 0; fi; \
+	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante SWAP_HEAP_FILEMGR passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:prefsdb'; then \
+	  echo "FAIL: mutante SWAP_HEAP_FILEMGR nao reprovou em prefsdb"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante SWAP_HEAP_FILEMGR fica vermelho em prefsdb"; \
+	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_SEEK_RETURNS_OFFSET=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn; \
+	out=$$(./test_zwheel_boot_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_boot_lle_mutant; \
+	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante SEEK_RETURNS_OFFSET passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:prefsdb'; then \
+	  echo "FAIL: mutante SEEK_RETURNS_OFFSET nao reprovou em prefsdb"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante SEEK_RETURNS_OFFSET fica vermelho em prefsdb"; \
+	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn; \
+	out=$$(./test_zwheel_boot_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_boot_lle_mutant; \
+	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante NO_XIP_DELEGATION passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:applet-create'; then \
+	  echo "FAIL: mutante NO_XIP_DELEGATION nao reprovou em applet-create"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante NO_XIP_DELEGATION fica vermelho em applet-create"
+
 # ---------------------------------------------------------------------------
 # QW99 Part 1 — truthful test tiers. The aggregate `check` mixes two classes of
 # gate: (A) clean-clone-safe gates that need NO proprietary NAND, and (B) gates
@@ -1230,7 +1262,7 @@ test-zwheel-parsers-lle: test_zwheel_parsers_lle
 # loads NAND) plus test-rex test-zwheel test-efs2-fs test-efs2-zwheel
 # test-efs2-zwheel-loop test-debug-agent.
 NAND_REQUIRED_BINS := ../../nand/1.1.2_AMSS.bin ../../nand/1.1.2_APPS.bin ../../nand/1.1.2.bin
-FIRMWARE_TARGETS := test test-zwheel-preview test-rex test-zwheel test-efs2-fs test-efs2-zwheel test-efs2-zwheel-loop test-debug-agent test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-shell-semantics test-efs2-guard-real test-sdcc-probe test-apps-romfs test-zwheel-parsers-lle
+FIRMWARE_TARGETS := test test-zwheel-preview test-rex test-zwheel test-efs2-fs test-efs2-zwheel test-efs2-zwheel-loop test-debug-agent test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-shell-semantics test-efs2-guard-real test-sdcc-probe test-apps-romfs test-zwheel-parsers-lle test-zwheel-boot-lle
 
 check-fast: test-clean-hygiene test-efs2apps test-gpu test-qdsp5 test-input \
        test-cli \
@@ -1347,13 +1379,13 @@ clean:
 	      test_save_state test_audio_sink test_audio_lifetime test_elf_bounds test_nand_relocator_bounds test_video_mmio test_mddi_scanout test_shared_memory test_brew_mod_entry test_jit_code_hook test_jit_fault_report test_jit_lockstep test_jit_cp15 test_jit_unaligned_ldr test_jit_cp15_reset test_jit_lost_write test_jit_unmapped_asymmetry test_jit_cp15_tlb_lockdown test_jit_ldm_usr_rfe test_vtlb_remap_asymmetry test_uc_cpu_model_order test_rex_literal_pool test_pc_rel_reg_offset test_jt_pc_load_hook test_elf_pa_load test_rodata_probe_control test_split_id_bss_clobber test_slide_detector test_control_server test_l4_mmu test_l4_mmu_uc test_l4_mmu_revoke test_l4_space_map test_l4_thread_ctx test_l4_kip_trap test_l4_mmu_txn test_l4_thread_table test_exregs_activation test_l4_ipc_msgtag test_l4_ipc_dispatch test_brew_mif test_brew_timer test_l4_space_switch test_l4_base_ext_share test_l4_base_ext_activate test_l4_thread_sid_ctx test_l4_deferred_space_switch \
 	      zeebo_zwheel_harness zeebo_efs2apps zeebo_rex_harness \
 	      zeebo_input_harness test_efs2_fs zeebo_partition zeebo_elf zeebo_boot zeebo_bootinfo_harness \
-	      zeebo_lle_txn_probe test_probe_registry test_cli_paths test_intr_pc_resume test_mapcontrol_frame_resume test_threadspace_frame_resume test_exregs_frame_resume test_svc_thumb_resume test_exregs_ig_naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test_module_gate test_module_gate_mutant test_vic_irq test_gpt_timer test_proccomm test_proccomm_integration test_proccomm_production_order test_peripheral_bus test_dd1a_diag test_efs2_module_guard test_efs2_module_guard_mutant test_efs2_guard_real test_zeetris_ishell test_zeetris_lifecycle test_zeetris_live_shell test_zeetris_shell_provenance test_zeetris_shell_semantics test_zeetris_full_lifecycle test_zeetris_runner test_zeetris_playable test_linux_boot test_o3_baremetal test_linux_mmu_contract test_zeetris_runner_contract test_sdcard test_sdcard_mutant test_sdcard_seam test_sdcard_seam_mutant test_sdcard_seam.img test_sdcc_probe test_sdcc_probe_mutant test_apps_romfs test_apps_romfs_mutant test_zwheel_parsers_lle test_zwheel_parsers_lle_mutant *.o
+	      zeebo_lle_txn_probe test_probe_registry test_cli_paths test_intr_pc_resume test_mapcontrol_frame_resume test_threadspace_frame_resume test_exregs_frame_resume test_svc_thumb_resume test_exregs_ig_naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test_module_gate test_module_gate_mutant test_vic_irq test_gpt_timer test_proccomm test_proccomm_integration test_proccomm_production_order test_peripheral_bus test_dd1a_diag test_efs2_module_guard test_efs2_module_guard_mutant test_efs2_guard_real test_zeetris_ishell test_zeetris_lifecycle test_zeetris_live_shell test_zeetris_shell_provenance test_zeetris_shell_semantics test_zeetris_full_lifecycle test_zeetris_runner test_zeetris_playable test_linux_boot test_o3_baremetal test_linux_mmu_contract test_zeetris_runner_contract test_sdcard test_sdcard_mutant test_sdcard_seam test_sdcard_seam_mutant test_sdcard_seam.img test_sdcc_probe test_sdcc_probe_mutant test_apps_romfs test_apps_romfs_mutant test_zwheel_parsers_lle test_zwheel_parsers_lle_mutant test_zwheel_boot_lle test_zwheel_boot_lle_mutant *.o
 	rm -rf testkit/build
 	rm -f test_qdsp5_doorbell_probe
 	$(MAKE) -C qdsp5 -f Makefile.qdsp5 clean
 	$(MAKE) -C gpu -f Makefile.gpu clean
 
-.PHONY: test-linux-vic test-linux-keys test-linux-hid check-linux-boot all check check-fast check-firmware check-full test test-cli clean test-qdsp5-doorbell-probe clean-qdsp5-doorbell-probe test-mddi-scanout test-zeetris-lifecycle test-zeetris-runner test-zeetris-playable test-zeetris-playable-selftest test-linux-boot test-linux-boot-selftest test-o3-baremetal test-o3-baremetal-selftest test-linux-mmu-contract test-linux-mmu-contract-selftest gpu test-gpu test-qdsp5 test-zwheel test-rex test-core1 test-zwheel-preview test-efs2-zwheel test-efs2-zwheel-loop test-efs2-game-reksio test-debug-agent test-input test-efs2-fs test-bootinfo-real test-txn test-clean-hygiene test-module-gate test-vic-irq test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0 test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-full-lifecycle test-zeetris-runner-contract test-efs2-module-guard test-efs2-guard-real test-sdcard test-sdcard-seam test-sdcard-evil test-sdcc-probe test-apps-romfs test-zwheel-parsers-lle
+.PHONY: test-linux-vic test-linux-keys test-linux-hid check-linux-boot all check check-fast check-firmware check-full test test-cli clean test-qdsp5-doorbell-probe clean-qdsp5-doorbell-probe test-mddi-scanout test-zeetris-lifecycle test-zeetris-runner test-zeetris-playable test-zeetris-playable-selftest test-linux-boot test-linux-boot-selftest test-o3-baremetal test-o3-baremetal-selftest test-linux-mmu-contract test-linux-mmu-contract-selftest gpu test-gpu test-qdsp5 test-zwheel test-rex test-core1 test-zwheel-preview test-efs2-zwheel test-efs2-zwheel-loop test-efs2-game-reksio test-debug-agent test-input test-efs2-fs test-bootinfo-real test-txn test-clean-hygiene test-module-gate test-vic-irq test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0 test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-full-lifecycle test-zeetris-runner-contract test-efs2-module-guard test-efs2-guard-real test-sdcard test-sdcard-seam test-sdcard-evil test-sdcc-probe test-apps-romfs test-zwheel-parsers-lle test-zwheel-boot-lle
 zeebo_partition: zeebo_partition.cpp zeebo_devices.h
 	$(CXX) $(CXXFLAGS) -o $@ zeebo_partition.cpp -lunicorn
 

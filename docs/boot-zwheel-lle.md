@@ -1,0 +1,76 @@
+# Boot da Z-Wheel em LLE puro de ROM — o que roda, medido (2026-12-01)
+
+**Bancada:** `tools/cpp/test_zwheel_boot_lle.cpp` → `make test-zwheel-boot-lle` (Tier B, `exit 77` sem firmware/título).
+**Material:** `nand/1.1.2_APPS.bin` + `~/.Tuxality/Infuse/brew/mod/274755/` (`tectoy.mod` + recursos).
+**Motor:** Unicorn ARM, sem nenhum HLE de widget, form, SQLite ou TTF.
+
+Resultado da execução de referência:
+
+```
+OK:romfs-constfile  178 descritores ConstFile + 7 .mod XIP
+OK:xip-modules      forms 0x01028e51 / widgets 0x01028e35, 0x01028e2a, 0x01028e14 / isql 0x0102c4e8
+OK:prefsdb          PrefsDB_Init (+0x530b4) == 0 e pISQLMgr != 0
+OK:applet-create    CreateInstance(0x01070798) == 0, pApplet != 0
+OK:events           10 x AEEEvent 0x7b0a entregues ao próprio applet na criação
+OK:app-start        HandleEvent(EVT_APP_START) == 0
+OK:vfs-title        tt_prefs.db e uiconfig.xml abertos pelo VFS do título
+```
+
+## 1. Cadeia de boot que roda de ponta a ponta
+
+1. `1.1.2_APPS.bin` mapeado inteiro pelos `PT_LOAD`; diretório `ConstFile` em `0x11424b9c..0x11424e64` (178 descritores de 24 B).
+2. Para cada `.mod` XIP com `prefix_size = 8`: `code_va = data_va + 8`, `AEEMod_Load` real executa e publica `IModule`; `IModule::CreateInstance` sai de `vtbl + 8`.
+3. `tectoy.mod` carregado em `0x16000000` com o prefixo `[mod-8] = 0x10000`, `[mod-4] = 0x10a7440c`; o stub `BREW` v1 copia o prefixo para `+0x1f8`/`+0x1fc` e salta para `+0x200`.
+4. `AEEMod_Load` do applet publica `IModule`; `CreateInstance(0x01070798)` roda `AEEApplet_New`, `AEEApplet_Init` e `PrefsDB_Init`, devolvendo `rc = 0` e um `pApplet` com `HandleEvent` em `mod_code + 0x0e1c` (thunk `ldr ip,[r0,#0x18]; bx ip`).
+5. `HandleEvent(EVT_APP_START = 0)` devolve `0`.
+
+`PrefsDB_Init` (`mod_code + (0x530b4 - 0x10200)`) abre `tt_prefs.db`, roda o `cbIntegrityCheck` do SQLite nativo de `isql.mod` e devolve `0` com `pISQLMgr` válido.
+Nenhuma dessas classes foi simulada: `forms.mod`, `widgets.mod` e `isql.mod` são as imagens XIP de `1.1.2_APPS.bin`.
+
+## 2. Correção de premissa do plano (v2 → v3)
+
+`docs/plano_zwheel_lle.md` §1.3 listava `0x0102c4e8` (SQLMgr), `0x01035156` (TrueType) e a família de widgets `0x01028e5x/8e3x/8e1x` como ausentes da NAND de 128 MB e, portanto, candidatos a `[SHIM-eNAND-MISSING]`.
+Isso está errado: elas estão **XIP dentro de `1.1.2_APPS.bin`** e instanciam nativamente em LLE.
+O rótulo `hybrid/shim-enand` permanece necessário só para o que realmente falta (ex.: HID `0x0106c411`, overlay de classe `0x0100104f` como app-history do sistema).
+
+## 3. ABI confirmada por execução (não por SDK de terceiros)
+
+| Objeto | Índice de vtable | Comportamento verificado |
+|---|---|---|
+| `IShell` | 2 | `CreateInstance(this, clsid, ppObj)` → `0` e objeto real |
+| `IShell` | 4 | `GetDeviceInfo(this, AEE5DeviceInfo*)` — largura/altura em `+4` |
+| `IShell` | 11 | `SetTimer(this, ms, pfn, pUser)` |
+| `IShell` | 21 | `SendEvent(this, flags, clsid, evt, wParam@[sp], dwParam@[sp+4])` |
+| `IFileMgr` | 2 / 3 / 4 / 7 / 9 / 18 / 19 | `OpenFile` / `GetInfo(dwSize@+8)` / `Remove` / `Test` / `GetLastError` / `ResolvePath` / `CheckPathAccess(…, pdwActual em **R3**)` |
+| `IFile` | 3 / 5 / 6 / 7 / 9 | `Read` / `Write` / `GetInfo(dwSize@+8)` / `Seek` / `GetInfoEx(dwSize@+0x0c)` |
+| `IHeap` (`0x113e0438`) | 2 / 3 | `Malloc(this, sz, ppOut)` e `Realloc(this, ptr, sz, ppOut)` devolvem `SUCCESS` e escrevem o ponteiro em `*ppOut` |
+| `IDisplay` | 4..7 | `DrawText`/`DrawRect`/`BitBlt`/`Update` (contador de chamadas de desenho) |
+| `IEnv` | 4 / 5 | `ErrMalloc(this, sz, ppOut)`; consulta de contexto devolve bloco com `+0x10 = AppContext` |
+
+Dois fatos de ABI que custaram iterações e agora estão travados por mutante:
+
+- **`IFile::Seek` devolve `AEE_SUCCESS` (0), não o novo offset.** Devolver o offset faz `cbIntegrityCheck` do SQLite falhar, `PrefsDB_Init` sair com erro e o applet não completar a criação (mutante `SEEK_RETURNS_OFFSET` → `RED:prefsdb`).
+- **`0x01001002` é `HEAP` e `0x01001003` é `FILEMGR`.** Trocar os dois entrega `IHeap` ao `isql.mod`, que decodifica os slots como `IFileMgr` e falha (mutante `SWAP_HEAP_FILEMGR` → `RED:prefsdb`).
+
+## 4. Fronteiras explícitas do harness (o que ainda não é LLE)
+
+- `AEEHelperFuncs` runtime-coupled: `MALLOC/FREE/REALLOC/DBGPRINTF/GETUPTIMEMS/GETAPPINSTANCE/GET_ACTIVE_ISHELL` são hospedados em Python/C++ porque dependem de heap e de estado de processo do shell, não de lógica do applet.
+- Timer de alta resolução em `0xc5400000`: MMIO sintético (par de leituras estável), necessário para os laços de `delay`.
+- Mutexes de kernel do OKL4 (`0x11166e50`, `0x11166e98`, `0x1112fc08`): no-op, porque o harness é cooperative single-thread — é uma chamada de kernel, não código de firmware.
+- `IGL`/`IEGL`: criados/e destruídos sem rasterizar; contagem de chamadas exposta para o futuro backend.
+
+## 5. Controles mutacionais (todos verdes)
+
+| Mutante | Efeito | Tag que cai |
+|---|---|---|
+| `ZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR` | troca `HEAP`/`FILEMGR` no `CreateInstance` | `RED:prefsdb` |
+| `ZEEBO_ZWHEEL_BOOT_MUTANT_SEEK_RETURNS_OFFSET` | `IFile::Seek` devolve o offset | `RED:prefsdb` |
+| `ZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION` | `IShell::CreateInstance` não delega aos `.mod` de ROM | `RED:applet-create` |
+
+O terceiro mutante é o argumento contra mockar classes de ROM: sem delegar aos módulos XIP, o applet nem chega a existir.
+
+## 6. Próximos passos naturais
+
+1. Rodar os timers registrados (`IShell::SetTimer`, hoje só contado) e o laço de desenho até a primeira troca de estado de tela.
+2. Ligar `IDisplay::DrawText`/`BitBlt` ao rasterizador para capturar o primeiro frame (o applet já desenha; falta o sink).
+3. Levar este harness para dentro de `zeebo_lle_main` como estágio de boot do AppMgr, substituindo o caminho HLE atual do shell 274755.
