@@ -714,9 +714,34 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (clsid == 0x0102eb52u || clsid == 0x01030852u || clsid == 0x0102f681u) {
                     poke(r2, IEGL_OBJ); out = 0; break;
                 }
+                // Tabela de classes do firmware (APPS 0x10C3A020..): registros de 16
+                // bytes {clsid, flags, 0, ctor}. Classes sem .mod que o titulo pede
+                // (ex.: controle de sistema 0x01006C02) tem construtor aqui.
+                {
+                    u32 ctor = 0;
+                    for (u32 a = 0x10c3a018u; a < 0x10c3a800u; a += 16u) {
+                        u32 rec[4] = {0, 0, 0, 0};
+                        if (uc_mem_read(uc, a, rec, 16) != UC_ERR_OK) break;
+                        if (rec[0] == clsid && rec[2] == 0 && (rec[3] & 1u)) { ctor = rec[3]; break; }
+                    }
+                    if (ctor) {
+                        const u32 z0 = 0;
+                        uc_mem_write(uc, r2, &z0, 4);
+                        out = call_guest(h, ctor, ISHELL_OBJ, clsid, r2, 0);
+                        u32 got = 0; uc_mem_read(uc, r2, &got, 4);
+                        if (got && h->created.size() < 400) {
+                            u32 ovt = 0; uc_mem_read(uc, got, &ovt, 4);
+                            h->created.push_back({clsid, got, ovt, "APPS-tab"});
+                        }
+                        std::printf("    [class-table] clsid=0x%08x ctor=0x%08x rc=0x%08x obj=0x%08x\n",
+                                    clsid, ctor, out, got);
+                        break;
+                    }
+                }
                 ++h->unhandled_clsids;
                 if (g_verbose) std::printf("    [STUB-CLASS] 0x%08x\n", clsid);
                 ++h->stub_classes[clsid];
+                std::printf("    [stub-caller] clsid=0x%08x lr=0x%08x ppObj=0x%08x\n", clsid, lr, r2);
                 out = 3;
                 break;
             }

@@ -221,7 +221,14 @@ Efeito medido: banco aberto (`mode=2 HIT`, journal `mode=4 HIT`), `EVT_APP_START
 Três classes novas caem no stub e são o próximo bloqueio: `0x01006c02` (vizinha do `ZEEBOMCP` `0x01006c05`), `0x01035156` e `0x0106c411` (`INFO:stub-classes`).
 Pixels no canvas continuam 0 e `IDisplay` continua `0:4 1:3 16:1 18:3 19:3`: o novo trecho ainda não chega à pintura.
 
-## 22. Próximos passos naturais
+## 22. Tabela de classes do firmware e o controle de sistema
+
+As três classes que caíam no stub têm dono: `0x01006C02` é o "system control" (`tectoymain.c`: `ERROR: Failed to create system control`, aborta o evento), `0x01035156` é a TrueType typeface (`Unable to create instance of TrueType TYPEFACE`) e `0x0106C411` é a interface USB HID do `Joystick.c` (`Unable to create USB HID interface`).
+O firmware tem uma **tabela de classes** em `APPS 0x10C3A018..`: registros de 16 bytes `{clsid, flags, 0, ctor}` (ICM `0x01011810`→`0x10CA68D1`, `ZEEBOMCP 0x01006C05`→`0x11085CB9`, `0x01006C02`→`0x10E9F93F`, `0x01006C01`→`0x10E9F93F`…). O harness passou a consultar essa tabela antes do stub (`[class-table]`), no lugar de ctor fixo por classe.
+Efeito medido: o controle de sistema é criado (`0x300FD538`) e, pela primeira vez, o título agenda timers: `IShell` slot 11 (`SetTimer`) chamado 401 vezes.
+Ainda restam no stub a typeface e o HID, e o `EVT_APP_START` continua terminando no mesmo ponto: `Tectoy.c: Couldn't create animation video form` (`tectoy.mod+0x6DEFC`, que chama o construtor em `+0x1910` com `(this+0x2c, this, shell, display)`).
+
+## 23. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
