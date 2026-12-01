@@ -431,7 +431,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com `ZWHEEL_LLE_FAKE_MIF=1` (trata `widgets.mif` como imagem vazia) o erro some, o título desenha `Z-Pad` e o boot termina sem `[FAULT]`. Sem a variável há 12 `[FAULT]` nos callbacks de ouvinte do display (`0x11354159` lê `[0]` de um widget incompleto, `0x11354190`).
 - O harness só registra o texto (`INFO:frame-draws ... 2 texto(s)`); não há rasterização de glifos, então o `.ppm` continua preto. Ferramentas: `ZWHEEL_LLE_TRACE_STR=1` imprime quem pede cada string (`[show-msg]`, `[str-caller]`), `ZWHEEL_LLE_TRACE_S4`/`TRACE_FRAME`/`TRACE_DISP` imprimem os argumentos do `IDisplay`.
 
-## 49. Próximos passos naturais
+## 49. Primeiro quadro com conteúdo (`FAKE_MIF=1`, `Update` #268)
+
+- Com `ZWHEEL_LLE_FAKE_MIF=1` os `Update` 267 e 268 já trazem a tela de instruções do Z-Pad: fundo cinza (`DrawRect` `0xD0D0D000` em 640x480 → RGB 213/210/213), o título `Z-Pad` em (286, 62) (o stub marca cada caractere com 7 px de bloco branco; não há glifos), e um retângulo alto e fino (x ≈ 330, y ≈ 111, até depois da borda inferior) com contorno escuro e uma linha vermelha à esquerda (o autoteste do sink também deixa um retângulo vermelho).
+- O retângulo alto vem de extents sem sentido: há `DrawRect` com `x=100 y=21 cx=1696 cy=0` e `y=12053`, ou seja, larguras/alturas de widgets calculadas com `IFont::MeasureText` placeholder (8 px por caractere) e `IFont` métricas inexistentes; é o próximo defeito a corrigir (o `AEEFontInfo`/`GetFontMetrics` do btfe).
+- Reproduzir: `ZWHEEL_LLE_FAKE_MIF=1 ZWHEEL_LLE_DUMP_UPDATE=268:/caminho/q.ppm ./test_zwheel_boot_lle` (o `DrawText` verboso mostra o número do `Update`).
+
+## 50. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

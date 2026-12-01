@@ -1396,7 +1396,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 const int ty = static_cast<int>(sw[1]);
                 fb_fill(h, tx, ty, static_cast<int>(d.text.size()) * 7 + 1, 10, 0xFFFF);
                 if (g_verbose && h->draws_log.size() < 400) {
-                    std::printf("    [DrawText] x=%d y=%d n=%u '%s'\n", tx, ty,
+                    std::printf("    [DrawText] (update #%d) x=%d y=%d n=%u '%s'\n", h->frames, tx, ty,
                                 r3 & 0xffffu, d.text.c_str());
                 }
                 if (h->draws_log.size() < 4000) h->draws_log.push_back(std::move(d));
