@@ -152,12 +152,12 @@ pedidos: 0x01011810 A=1 B=0 | 0x01028e13 A=3 B=2 | 0x01028e3c A=4 B=2
 O diff também registra a sequência de `CreateInstance` (`clsid`, `rc`, objeto gerado, ponteiro do heap), o que localiza a divergência na chamada exata: no defeito antigo, tudo era igual por **1903 chamadas** e a diferença aparecia na criação do `RootForm`.
 Investigar com esse diff foi o que revelou que o problema era scratch compartilhado entre sondas aninhadas, não comportamento do firmware.
 
-## 14. O `.mod` não é comprimido, e o applet nunca chama o form
+## 14. O `.mod` não é comprimido (e a conclusão "o applet nunca chama o form" foi corrigida na seção 24)
 
 `ZWHEEL_LLE_DUMP_MOD=/caminho.bin` grava a imagem carregada do `.mod` em `0x16000000`. Comparada com o arquivo, a imagem difere em **138 bytes**, todos no cabeçalho (`AEEMod_Load` reescreve ponteiros de entrada) — ou seja, o `.mod` BREW v1 da Z-Wheel **não é comprimido** e o código pode ser lido direto do arquivo.
 A única ocorrência de `str Rx,[Ry,#0x580]` no arquivo (`+0x82844`) está **dentro de uma região de dados** (`andeq r0,r0,...` ao redor): é falso positivo. Não existe escritor estático de `pApplet+0x3580`.
-Instrumentação `[form-vt]` (hook de código nos 20 ponteiros da vtable do `RootForm`) mede: o applet chama **zero** métodos do form durante todo o boot e a bateria de eventos (`INFO:form-dispatch`).
-Ou seja, o form é inerte: o applet o cria, guarda em `pApplet+0x24` e nunca o aciona. O `RootForm::slot3` é só um thunk que tail-chama o callback de `form+0xc` com `form+0x10`, sem entregar o evento.
+[CORRIGIDO na seção 24] A instrumentação `[form-vt]` originalmente media zero chamadas ao form; o número estava errado porque a comparação ignorava o bit0 (Thumb) dos ponteiros da vtable. Com o `RootForm` acionado de fato, o form não é inerte.
+O texto abaixo sobre o thunk do slot 3 continua valendo. O `RootForm::slot3` é só um thunk que tail-chama o callback de `form+0xc` com `form+0x10`, sem entregar o evento.
 
 ## 15. `ZEEBOMCP`: objeto real, 12 métodos, nenhum chamado
 
@@ -237,7 +237,19 @@ Com isso o `HandleEvent(EVT_APP_START)` devolve **1 (TRUE)**. Até aqui o gate `
 Medido depois disso: `IShell` slot 36 usado 104 vezes (log `LCT_GetSystemMode = %d` em laço), `SetTimer` 298 vezes, `gl=1`.
 Continua sem pintar: canvas com 0 pixels e `IDisplay` em `0:4 1:3 16:1 18:3 19:3`. Restam no stub a typeface (`0x01035156`) e o HID (`0x0106C411`).
 
-## 24. Próximos passos naturais
+## 24. Animação de abertura, `ISHELL_Resume` e uma correção importante
+
+Sequência medida depois do `EVT_APP_START`:
+- `AnimationVideo_Form` espera `IImage` do GIF de abertura notificar a conclusão (`IImage` slot 10 = `Notify(pfn, pUser)`); sem isso o timer de 1 s conta 30 tentativas e falha com `Failure waiting for image load to complete`. O harness agora dispara `pfn(pUser, IImage, AEEImageInfo{640,480,…}, 0)` depois do `EVT_APP_START`.
+- O som de abertura usa a classe de mídia `0x0100550D`, cujo código real depende de áudio (DSP/codec) e devolvia `1` em `SetMediaData`. O harness a substitui por um `IMedia` nativo que devolve SUCCESS (`ZWHEEL_LLE_REAL_MEDIA=1` usa o código da ROM); é a única parte do caminho que deixa de ser ROM por ser hardware.
+- Com o GIF e o som ok, o timer de 1 s leva a animação ao estado 3 (fim, quadro −1). Aí o form chama `IShell` slot 36 = `ISHELL_Resume(AEECallback*)` com `pfnNotify` em `+0x10` e `pNotifyData` em `+0x14`; o harness enfileira (sem duplicar o mesmo callback) e o executa no laço de tempo virtual (`ZWHEEL_LLE_VTIME_S`, padrão 20 s).
+- O callback `tectoy.mod+0x1750` chama o RootForm pelo slot 6 da vtable.
+
+**Correção:** as notas anteriores diziam que o applet chamava 0 métodos do RootForm. Era defeito da bancada: a vigilância comparava o endereço da vtable (com bit0 = Thumb) com o PC (sem o bit). Corrigido, o applet chama o RootForm 58 vezes (slots 1, 3, 6, 7, 21, 23, 24, 27, 28, 29), principalmente o slot 3 (eventos de form `0x800/0x801`, `0x5000`, `0x507B`…). O mesmo vale para a vigilância do `ZEEBOMCP`, que continua em 0 depois da correção. Gate novo `form-driven`.
+Também some o `gl=1` antigo: a faixa de trampolins de `IEGL` capturava endereços acima dela (a nova família `IImage` caía lá).
+Continua sem pintura: `IDisplay` em `0:4 1:3 16:1 18:3 19:3`, canvas com 0 pixels.
+
+## 25. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

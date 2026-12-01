@@ -131,6 +131,7 @@ static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
 static constexpr u32 IFILE_VT   = 0x2f003800u;
 static constexpr u32 IGL_OBJ    = 0x2f003900u, IGL_VT    = 0x2f001a00u;
 static constexpr u32 IEGL_OBJ   = 0x2f003b00u, IEGL_VT   = 0x2f001c00u;
+static constexpr u32 IMED_OBJ   = 0x2f004200u, IMED_VT   = 0x2f004300u;   // IMedia (audio): hardware, nao emulado
 static constexpr u32 IIMG_OBJ   = 0x2f003f00u, IIMG_VT   = 0x2f004000u;   // IImage (GIF de abertura)
 static constexpr u32 IHIST_OBJ  = 0x2f003d00u, IHIST_VT  = 0x2f003e00u;
 static constexpr u32 APPCTX_OBJ = 0x2f003000u;
@@ -153,7 +154,7 @@ static constexpr u32 MOD_CODE = 0x16000200u;  // + 0x200 = AEEMod_Load real
 enum Fam : int {
     F_ISHELL = 0, F_IDISPLAY, F_IFILEMGR, F_IFONT, F_IENV, F_IBITMAP,
     F_ISCB, F_ISIG, F_IHEAP, F_IFILE, F_IHIST, F_IGL, F_IEGL,
-    F_IIMG = 14   // base 14*64 = 896: logo depois de IGL/IEGL
+    F_IIMG = 14, F_IMED = 15   // base 14*64 = 896: logo depois de IGL/IEGL
 };
 static constexpr u32 kStride = 64u;
 static constexpr u32 kGlSize = 96u;
@@ -177,6 +178,7 @@ static u32 fam_vtbl(int fam) {
         case F_IGL:     return IGL_VT;
         case F_IEGL:    return IEGL_VT;
         case F_IIMG:    return IIMG_VT;
+        case F_IMED:    return IMED_VT;
         default:        return 0;
     }
 }
@@ -261,6 +263,8 @@ struct Harness {
     u32 tail_n = 0;
     u32 prev_pc = 0;
     int avf_log = 0;
+    u32 img_pfn = 0, img_user = 0;
+    std::vector<std::pair<u32, u32>> resume_q;   // ISHELL_Resume: callbacks do proximo turno do laco
     u32 avf_prev = 0;
     int shell_slot_log = 0;
     int probe_depth = 0;           // aninhamento das sondas por modulo
@@ -391,7 +395,8 @@ static std::string lower_slash(std::string s) {
 static std::string norm_vfs(const std::string& raw) {
     std::string p = lower_slash(raw);
     if (p.size() < 4 || p.compare(0, 4, "fs:/") != 0) {
-        const std::string rel = (!p.empty() && p.front() == '/') ? p.substr(1) : p;
+        std::string rel = (!p.empty() && p.front() == '/') ? p.substr(1) : p;
+        while (rel.compare(0, 2, "./") == 0) rel.erase(0, 2);   // ".\\x.wav" == "x.wav"
         p = "fs:/mod/274755/" + rel;
     }
     return p;
@@ -459,7 +464,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
 
     // Chamadas da vtable do ZEEBOMCP: mostra se o applet usa o objeto OEM.
     for (size_t i = 0; i < h->mcp_vt_fns.size(); ++i) {
-        if (h->mcp_vt_fns[i] == pc) {
+        if ((h->mcp_vt_fns[i] & ~1u) == pc) {   // bit0 = Thumb
             if (h->mcp_vt_hits < 60) {
                 ++h->mcp_vt_hits;
                 std::printf("    [mcp-vt] slot=%u pc=0x%08x lr=0x%08x r1=0x%08x r2=0x%08x\n",
@@ -471,7 +476,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
 
     // Chamadas da vtable do RootForm: mostra quais metodos o applet aciona.
     for (size_t i = 0; i < h->form_vt_fns.size(); ++i) {
-        if (h->form_vt_fns[i] == pc) {
+        if ((h->form_vt_fns[i] & ~1u) == pc) {   // bit0 = Thumb
             if (h->form_vt_hits < 60) {
                 ++h->form_vt_hits;
                 std::printf("    [form-vt] slot=%u pc=0x%08x lr=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x\n",
@@ -498,7 +503,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     }
     if (pc == H_DBGPRINTF) {
         const std::string fmt = read_cstr(uc, r0);
-        if (g_verbose && !fmt.empty()) std::printf("    [DBG] %s\n", fmt.c_str());
+        if (g_verbose && !fmt.empty()) {
+            std::printf("    [DBG] %s", fmt.c_str());
+            if (fmt.compare(0, 12, "*dbgprintf-%") != 0) std::printf("   (r1=%d lr=0x%08x)", static_cast<int>(r1), lr);
+            std::printf("\n");
+        }
         finish(0);
         return;
     }
@@ -527,6 +536,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             std::printf("    [avf] %x>%x r0=0x%08x\n", h->avf_prev - 0x16000000u, pc - 0x16000000u, r0);
         }
         h->avf_prev = pc;
+    }
+    if (pc == 0x16063DDCu) {   // retorno de IMedia::SetMediaData em SoundManager.c
+        u32 o = 0, vt = 0, fn = 0, r4v = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &r4v);
+        uc_mem_read(uc, r4v + 0x1c, &o, 4);
+        if (o) { uc_mem_read(uc, o, &vt, 4); uc_mem_read(uc, vt + 0xc, &fn, 4); }
+        std::printf("    [setmediadata] rc=%u obj=0x%08x vt=0x%08x fn=0x%08x\n", r0, o, vt, fn);
     }
     // Caminho de UI em tectoy+0xBB80: pontos de decisao (erro x sucesso).
     if (pc == 0x1600BB80u || pc == 0x1600BBE0u || pc == 0x1600BC14u || pc == 0x1600BC24u ||
@@ -561,14 +577,14 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (pc < TRAMP_BASE || pc >= TRAMP_BASE + 4096u) return;
     const u32 idx = (pc - TRAMP_BASE) / 4u;
 
-    if (idx >= fam_base(F_IEGL)) {
+    if (idx >= fam_base(F_IEGL) && idx < fam_base(F_IEGL) + kGlSize) {
         const u32 gslot = idx - fam_base(F_IEGL);
         ++h->gl_calls;
         if (gslot == 6 || gslot == 7 || gslot == 24) { poke(r2, 1); poke(r3, 1); }
         finish(1);
         return;
     }
-    if (idx >= fam_base(F_IGL)) {
+    if (idx >= fam_base(F_IGL) && idx < fam_base(F_IEGL)) {
         ++h->gl_calls;
         finish(0);
         return;
@@ -742,6 +758,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                             if (rec[0] == clsid && (rec[3] & 1u)) ctor = rec[3];
                         }
                     }
+                    if (ctor && clsid == 0x0100550du && !std::getenv("ZWHEEL_LLE_REAL_MEDIA")) {
+                        poke(r2, IMED_OBJ);
+                        out = 0;
+                        std::printf("    [class-table] clsid=0x%08x -> IMedia nativo (audio nao emulado)\n", clsid);
+                        break;
+                    }
                     if (ctor) {
                         const u32 z0 = 0;
                         uc_mem_write(uc, r2, &z0, 4);
@@ -826,6 +848,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (g_verbose) std::printf("    [LoadImage] '%s' -> %s\n", raw.c_str(), has ? "IImage" : "AUSENTE");
                 if (!has) h->missed.push_back(raw);
                 out = has ? IIMG_OBJ : 0;
+                break;
+            }
+            if (slot == 36) {  // Resume(this, AEECallback* pcb): pfnNotify(+0x10)/pNotifyData(+0x14)
+                u32 fn = 0, ud2 = 0;
+                uc_mem_read(uc, r1 + 0x10u, &fn, 4);
+                uc_mem_read(uc, r1 + 0x14u, &ud2, 4);
+                // O mesmo AEECallback so fica pendente uma vez (Resume e idempotente).
+                if (fn && std::find(h->resume_q.begin(), h->resume_q.end(), std::make_pair(fn, ud2)) ==
+                              h->resume_q.end())
+                    h->resume_q.push_back({fn, ud2});
+                if (g_verbose) std::printf("    [Resume] cb=0x%08x fn=0x%08x user=0x%08x lr=0x%08x\n", r1, fn, ud2, lr);
+                out = 0;
                 break;
             }
             if (slot == 21) {  // SendEvent(this, flags=r1, cls=r2, evt=r3, wp=[sp], dwp=[sp+4])
@@ -1066,10 +1100,26 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             out = 0;
             break;
         }
+        case F_IMED: {
+            // IMedia de audio (sounds_*.wav): o caminho de som usa DSP/codec, fora do
+            // escopo; todo metodo devolve SUCCESS e QueryInterface devolve o proprio objeto.
+            if (slot <= 1) { out = 1; break; }
+            if (slot == 2 || slot == 3) poke(r2, IMED_OBJ);   // QI / CreateMedia(pmd, &pm)
+            out = 0;
+            break;
+        }
         case F_IIMG: {
             // IImage do GIF de abertura: so existe para o titulo poder configurar
             // (SetParm etc.) — nao decodifica nada.
+            if (g_verbose) std::printf("    [IImage] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
+                                       static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
             if (slot <= 1) { out = 1; break; }
+            if (slot == 10) {   // Notify(this, pfn=r1, pUser=r2): conclusao do decode
+                h->img_pfn = r1;
+                h->img_user = r2;
+                out = 0;
+                break;
+            }
             out = 0;
             break;
         }
@@ -1431,7 +1481,7 @@ int main() {
             {IFONT_OBJ, IFONT_VT},   {IENV_OBJ, IENV_VT},   {IBMP_OBJ, IBMP_VT},
             {IHEAP_OBJ, IHEAP_VT},   {ISCB_OBJ, ISCB_VT},   {ISIG_OBJ, ISIG_VT},
             {IGL_OBJ, IGL_VT},       {IEGL_OBJ, IEGL_VT},   {IHIST_OBJ, IHIST_VT},
-            {IIMG_OBJ, IIMG_VT},
+            {IIMG_OBJ, IIMG_VT},     {IMED_OBJ, IMED_VT},
         };
         for (const auto& o : objs) uc_mem_write(uc, o.obj, &o.vt, 4);
         // O bitmap do dispositivo aponta para o canvas: +0x08 e onde o codigo do
@@ -1464,6 +1514,7 @@ int main() {
         fill(F_IGL, IGL_VT, kGlSize);
         fill(F_IEGL, IEGL_VT, kGlSize);
         fill(F_IIMG, IIMG_VT, 64);
+        fill(F_IMED, IMED_VT, 64);
 
         // vtable de IFile: só um despachante (família F_IFILE não tem objeto fixo)
         for (u32 s = 0; s < 64u; ++s) {
@@ -1762,6 +1813,16 @@ int main() {
                 }
             }
         };
+        // O IImage do GIF de abertura notifica a conclusao do decode: o shell real
+        // chama pfn(pUser, IImage, AEEImageInfo*, nErr=0) de forma assincrona.
+        if (h.img_pfn && !std::getenv("ZWHEEL_LLE_NO_IMG_NOTIFY")) {
+            const u32 info = 0x2f003f40u;
+            const u16 inf[8] = {640, 480, 640, 1, 256, 0, 0, 0};   // cx cy cxFrame nFrames nColors
+            uc_mem_write(uc, info, inf, sizeof(inf));
+            const u32 nrc = call_guest(&h, h.img_pfn, h.img_user, IIMG_OBJ, info, 0);
+            std::printf("INFO:img-notify — callback do IImage 0x%08x(user=0x%08x) -> rc=0x%08x\n",
+                        h.img_pfn, h.img_user, nrc);
+        }
         pump();
         {
             // Instala a vigilância de escritas no form que o applet expõe, para
@@ -2111,6 +2172,97 @@ int main() {
                 check(prc == 0, "form-paint", msg);
             }
         }
+        // Tempo virtual: dispara os timers na ordem de vencimento ate ZWHEEL_LLE_VTIME_S
+        // segundos (padrao 20), reconhecendo que o SetTimer do BREW e de disparo unico
+        // e que a mesma (pfn,pUser) so existe uma vez. O watchdog de 120 s nao vence.
+        {
+            const char* vs = std::getenv("ZWHEEL_LLE_VTIME_S");
+            const uint64_t limit_ms = (vs ? std::strtoull(vs, nullptr, 0) : 20ull) * 1000ull;
+            struct Due { uint64_t at; u32 pfn, puser; };
+            std::vector<Due> q;
+            auto absorb = [&](uint64_t now, size_t from) {
+                for (size_t i = from; i < h.timers.size(); ++i) {
+                    const auto& t = h.timers[i];
+                    for (auto it = q.begin(); it != q.end();) {
+                        if (it->pfn == t.pfn && it->puser == t.puser) it = q.erase(it); else ++it;
+                    }
+                    if (t.pfn) q.push_back({now + t.ms, t.pfn, t.puser});
+                }
+            };
+            absorb(0, 0);
+            size_t seen = h.timers.size();
+            uint64_t now = 0;
+            size_t vfired = 0;
+            int draws0 = h.draws;
+            size_t resumed = 0;
+            auto drain = [&]() {
+                while (!h.resume_q.empty() && resumed < 400) {
+                    const auto cb = h.resume_q.front();
+                    h.resume_q.erase(h.resume_q.begin());
+                    const size_t nt1 = h.timers.size();
+                    call_guest(&h, cb.first, cb.second, 0, 0, 0);
+                    ++resumed;
+                    absorb(now, nt1);
+                    seen = h.timers.size();
+                }
+            };
+            drain();
+            while (!q.empty() && vfired < 2000) {
+                auto it = std::min_element(q.begin(), q.end(),
+                                          [](const Due& a, const Due& b) { return a.at < b.at; });
+                if (it->at > limit_ms) break;
+                const Due d = *it;
+                q.erase(it);
+                now = d.at;
+                const size_t nt0 = h.timers.size();
+                u8 st0 = 0, st1 = 0;
+                uc_mem_read(uc, d.puser + 0x2c, &st0, 1);
+                h.tail_n = 0;
+                call_guest(&h, d.pfn, d.puser, 0, 0, 0);
+                if (std::getenv("ZWHEEL_LLE_TAIL")) {
+                    std::printf("    [tail-timer]");
+                    const u32 n0 = h.tail_n < 64u ? 0u : h.tail_n - 64u;
+                    for (u32 i = n0 & ~1u; i + 1 < h.tail_n; i += 2)
+                        std::printf(" %x>%x", h.tail[i % 64u] - 0x16000000u, h.tail[(i + 1) % 64u] - 0x16000000u);
+                    std::printf("\n");
+                }
+                uc_mem_read(uc, d.puser + 0x2c, &st1, 1);
+                if (g_verbose)
+                    std::printf("    [vtime] t=%llu pfn=0x%08x user=0x%08x estado %u->%u, +%zu SetTimer\n",
+                                static_cast<unsigned long long>(now), d.pfn, d.puser, st0, st1,
+                                h.timers.size() - nt0);
+                ++vfired;
+                absorb(now, seen);
+                seen = h.timers.size();
+                drain();
+            }
+            if (resumed) std::printf("INFO:resume — %zu callback(s) de ISHELL_Resume executados\n", resumed);
+            if (h.img_user) {
+                u8 st = 0; u32 cnt = 0, fr = 0;
+                uc_mem_read(uc, h.img_user + 0x2c, &st, 1);
+                uc_mem_read(uc, h.img_user + 0x30, &cnt, 4);
+                uc_mem_read(uc, h.img_user + 0x24, &fr, 4);
+                std::printf("INFO:anim-form — estado=%u (0 carregando, 1 carregado, 2 tocando, 3 falha) tentativas=%u quadro=%d\n",
+                            st, cnt, static_cast<int>(fr));
+            }
+            std::printf("INFO:vtime — %zu disparo(s) em %llu ms virtuais, %zu timer(s) pendente(s), +%d desenho(s)\n",
+                        vfired, static_cast<unsigned long long>(now), q.size(), h.draws - draws0);
+        }
+        {
+            std::map<u32, std::pair<u32, u32>> by;   // pfn -> (n, ms do primeiro)
+            for (const auto& t : h.timers) {
+                auto& e = by[t.pfn];
+                if (!e.first++) e.second = t.ms;
+            }
+            std::string s4;
+            for (const auto& [pfn, e] : by) {
+                char b[64];
+                std::snprintf(b, sizeof(b), " 0x%08x x%u (%ums)", pfn, e.first, e.second);
+                s4 += b;
+            }
+            std::printf("INFO:timers — %zu registrado(s), %zu callback(s) distinto(s):%s\n",
+                        h.timers.size(), by.size(), s4.c_str());
+        }
         if (g_verbose) {
             std::printf("    [timers] registrados=%zu executados=%zu draws=%d textos=%zu\n",
                         h.timers.size(), fired, h.draws, h.text_drawn.size());
@@ -2246,6 +2398,14 @@ int main() {
             }
             std::printf("INFO:form-dispatch — applet chamou %d metodo(s) da vtable do RootForm "
                         "durante boot + bateria de eventos\n", h.form_vt_hits);
+            {
+                // Portao form-driven: o applet aciona o RootForm (HandleEvent do form e, ao
+                // fim da animacao de abertura, o slot 6 via ISHELL_Resume). Uma versao
+                // anterior da bancada reportava 0 por comparar endereco Thumb (bit0) com PC.
+                char m4[160];
+                std::snprintf(m4, sizeof(m4), "applet aciona o RootForm: %d chamada(s) a vtable", h.form_vt_hits);
+                check(h.form_vt_hits > 0, "form-driven", m4);
+            }
             if (!h.stub_classes.empty()) {
                 u32 tot = 0;
                 for (const auto& [c, n2] : h.stub_classes) tot += n2;
