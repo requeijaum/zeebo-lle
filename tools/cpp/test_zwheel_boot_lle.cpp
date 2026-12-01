@@ -234,6 +234,8 @@ struct Harness {
     int watch_hits = 0;
     int watch_limit = 40;
     int active_writes = 0;
+    int icm_writes = 0;
+    std::map<u32, u32> clsid_calls;   // CLSID -> quantas vezes o applet pediu
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
     std::vector<std::string> missed;
@@ -475,7 +477,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     switch (fam) {
         case F_ISHELL: {
             if (slot <= 1) { out = 1; break; }
-            if (slot == 2) {  // CreateInstance(this, clsid=r1, ppObj=r2)
+            if (slot == 2) {   // CreateInstance(this, AEECLSID clsid=r1, void** ppObj=r2)
+                ++h->clsid_calls[r1];
+                if (g_verbose) {
+                    std::printf("    [CreateInstance] clsid=0x%08x ppObj=0x%08x\n", r1, r2);
+                }
                 const u32 clsid = r1;
                 if (h->clsids_seen.size() < 200) h->clsids_seen.push_back(clsid);
 #if ZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR
@@ -514,10 +520,22 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 // construtor real está em APPS e recebe (pIShell, clsid, ppObj).
                 if (clsid == 0x01006c05u) {   // ZEEBOMCP
                     out = call_guest(h, 0x11085cb9u, ISHELL_OBJ, clsid, r2, 0);
+                    u32 got = 0; uc_mem_read(uc, r2, &got, 4);
+                    if (got && h->created.size() < 400) {
+                        u32 ovt = 0; uc_mem_read(uc, got, &ovt, 4);
+                        h->created.push_back({clsid, got, ovt, "APPS"});
+                    }
+                    if (g_verbose) std::printf("    [OEM] ZEEBOMCP rc=0x%08x obj=0x%08x\n", out, got);
                     break;
                 }
                 if (clsid == 0x01011810u) {   // ICM
                     out = call_guest(h, 0x10ca68d1u, ISHELL_OBJ, clsid, r2, 0);
+                    u32 got = 0; uc_mem_read(uc, r2, &got, 4);
+                    if (got && h->created.size() < 400) {
+                        u32 ovt = 0; uc_mem_read(uc, got, &ovt, 4);
+                        h->created.push_back({clsid, got, ovt, "APPS"});
+                    }
+                    if (g_verbose) std::printf("    [OEM] ICM rc=0x%08x obj=0x%08x\n", out, got);
                     break;
                 }
                 if (clsid == 0x01001011u) {   // IConfig (construtor real em APPS)
@@ -1020,6 +1038,16 @@ static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, 
     auto* h = static_cast<Harness*>(ud);
     // O applet guarda o widget/form ativo em pApplet+0x3580: qualquer escrita ali
     // revela quem elege o form ativo.
+    if (h->p_applet && addr >= h->p_applet + 0x2cu && addr < h->p_applet + 0x30u) {
+        u32 pc = 0, lr = 0;
+        uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+        uc_reg_read(uc, UC_ARM_REG_LR, &lr);
+        if (h->icm_writes < 20) {
+            ++h->icm_writes;
+            std::printf("    [icm-write] pApplet+0x2c = 0x%08llx pc=0x%08x lr=0x%08x\n",
+                        static_cast<unsigned long long>(value), pc, lr);
+        }
+    }
     if (h->p_applet && addr >= h->p_applet + 0x3580u && addr < h->p_applet + 0x3584u) {
         u32 pc = 0, lr = 0;
         uc_reg_read(uc, UC_ARM_REG_PC, &pc);
@@ -1494,6 +1522,35 @@ int main() {
                 }
             }
         }
+        // Experimento: eventos OEM 0x7B0C/0x7B0D/0x7B10 são repassados pelo applet
+        // ao objeto em pApplet+0x2c (ICM, slot 3 da vtable). Se a ativação do RMUI
+        // depende do MCP/ICM, isso deve aparecer aqui.
+        if (std::getenv("ZWHEEL_LLE_ICM_EVENTS")) {
+            u32 icm = 0, hv = 0;
+            if (h.p_applet) { uc_mem_read(uc, h.p_applet + 0x2c, &icm, 4); }
+            if (icm) uc_mem_read(uc, icm, &hv, 4);
+            std::printf("    [icm] pApplet+0x2c=0x%08x vtable=0x%08x\n", icm, hv);
+            // Chamada direta ao construtor, com ppObj novo, para separar
+            // "construtor quebrado" de "estado de heap durante o Init".
+            {
+                const u32 scratch = 0x2e0fd000u;
+                const u32 zero = 0;
+                uc_mem_write(uc, scratch, &zero, 4);
+                const u32 rc = call_guest(&h, 0x10ca68d1u, ISHELL_OBJ, 0x01011810u, scratch, 0);
+                u32 got = 0;
+                uc_mem_read(uc, scratch, &got, 4);
+                std::printf("    [icm] ctor direto rc=0x%08x *ppObj=0x%08x\n", rc, got);
+            }
+            for (u32 evt : {0x7b0au, 0x7b0cu, 0x7b0du, 0x7b10u}) {
+                const int before = h.draws;
+                const u32 rc = call_guest(&h, 0x16000e1cu, h.p_applet, evt, 0, 0);
+                u32 active = 0;
+                if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x3580, &active, 4);
+                std::printf("    [icm] evt=0x%04x rc=0x%08x draws+%d frames=%d active=0x%08x\n",
+                            evt, rc, h.draws - before, h.frames, active);
+            }
+        }
+
         // Experimento: o HandleEvent de widget de widgets.mod (0x1133eb14) trata
         // eventos 0x700/0x701/0x702 (desenho/no-op) e 0x100/0x104/0x110/0x112.
         // Procura esse método na vtable do form e entrega EVT 0x700 — se for o
@@ -1667,6 +1724,10 @@ int main() {
             std::printf("INFO:frame-draws — %d desenho(s), %zu texto(s), %d pixel(s), %d frame(s) "
                         "via IDisplay::Update\n",
                         h.draws, h.text_drawn.size(), h.pixels_written, h.frames);
+            u32 top_cls = 0, top_n = 0;
+            for (const auto& [c, n] : h.clsid_calls) if (n > top_n) { top_n = n; top_cls = c; }
+            std::printf("INFO:shell-classes — classe mais pedida ao shell: 0x%08x (%u pedidos); "
+                        "%zu CLSIDs distintos\n", top_cls, top_n, h.clsid_calls.size());
         }
 
         // ---- sink de desenho: prova que o framebuffer responde a IDisplay ----
@@ -1689,6 +1750,38 @@ int main() {
                           static_cast<u32>(h.pixels_written) - before_px, got);
             check(got == 0xF800u && h.pixels_written > static_cast<int>(before_px),
                   "framebuffer-sink", msg);
+
+            // Portão oem-ctor: os construtores OEM de APPS são utilizáveis. O do
+            // MCP já roda dentro do CreateInstance do applet; o do ICM é chamado
+            // aqui direto porque o applet não guarda o objeto (ver INFO abaixo).
+            {
+                auto has = [&](u32 clsid) {
+                    for (const auto& c : h.created) if (c.clsid == clsid && c.obj) return true;
+                    return false;
+                };
+                const u32 scratch = 0x2e0fd000u;
+                const u32 zero = 0;
+                uc_mem_write(uc, scratch, &zero, 4);
+                const u32 irc = call_guest(&h, 0x10ca68d1u, ISHELL_OBJ, 0x01011810u, scratch, 0);
+                u32 iobj = 0;
+                uc_mem_read(uc, scratch, &iobj, 4);
+                char msg[240];
+                std::snprintf(msg, sizeof(msg),
+                              "MCP via applet=%s; ICM ctor 0x10ca68d0 rc=0x%08x obj=0x%08x",
+                              has(0x01006c05u) ? "objeto real" : "AUSENTE", irc, iobj);
+                check(has(0x01006c05u) && irc == 0 && iobj != 0, "oem-ctor", msg);
+
+                u32 icm_slot = 0, active_slot = 0;
+                if (h.p_applet) {
+                    uc_mem_read(uc, h.p_applet + 0x2cu, &icm_slot, 4);
+                    uc_mem_read(uc, h.p_applet + 0x3580u, &active_slot, 4);
+                }
+                std::printf("INFO:oem-init — applet pediu ICM %u vez(es) e MCP %u vez(es), mas "
+                            "pApplet+0x2c=0x%08x e pApplet+0x3580=0x%08x: o caminho de init OEM "
+                            "do applet nao executou (nenhuma escrita nesses campos em todo o boot)\n",
+                            h.clsid_calls[0x01011810u], h.clsid_calls[0x01006c05u],
+                            icm_slot, active_slot);
+            }
 
             // Portão vfs-deps: todo arquivo que o applet pediu existe no VFS,
             // exceto a lista conhecida de ausentes do dump de 128 MB (eNAND).

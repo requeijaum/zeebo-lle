@@ -109,7 +109,16 @@ Portão `bar-resdata`: `LoadResData("fs:/sys/aeecontrols.bar", 4)` devolve `3742
 Portão `vfs-deps`: todo arquivo pedido pelo applet existe no VFS, **exceto** a lista conhecida de ausentes — hoje `theme.bar` e `fontsize.map`.
 Esses dois não existem nem no `1.1.2_APPS.bin` (178 entradas) nem no pacote `274755`; são dependência da eNAND/moviNAND, coerente com a fronteira física já documentada.
 
-## 10. Bloqueio atual medido: quem pinta é o shell, não o applet
+## 10. Caminho OEM: o applet nunca elege o form ativo
+
+O applet pede ao shell exatamente uma vez cada classe OEM: `ZEEBOMCP` (`0x01006c05`) e `ICM` (`0x01011810`).
+O construtor do MCP (`0x11085CB9`) roda dentro do próprio `CreateInstance` do applet e devolve objeto real.
+O construtor do ICM (`0x10CA68D0`) também é utilizável: chamado direto depois do boot, devolve `rc=0` e objeto em `0x30049D20`.
+Mesmo assim, o applet **nunca escreve** em `pApplet+0x2c` (ponteiro do ICM) nem em `pApplet+0x3580` (widget/form ativo) durante todo o boot — a vigilância de escrita não registra uma única ocorrência.
+Consequência medida: o applet repassa os eventos OEM `0x7B0C`, `0x7B0D` e `0x7B10` ao objeto de `pApplet+0x2c` pelo slot 3 da vtable; com o campo nulo o repasse vira `return 1` sem efeito, e nada chega ao despachante de widget.
+A classe que o applet mais pede ao shell é `0x0102FA3E`: **1839 pedidos** entre 22 CLSIDs distintos — é o próximo alvo, porque hoje ela é atendida por um stub.
+
+## 11. Bloqueio atual medido: quem pinta é o shell, não o applet
 
 O applet chega ao estado inicial, conversa com o `IDisplay` do shell (dois `SetClipRect`/`GetClipRect`) e para aí: **zero** chamadas de desenho.
 Não é um evento faltando. A varredura `ZWHEEL_LLE_EVT_SWEEP=1` dispara `HandleEvent` para todo `AEEEvent` de `0x00..0x30` e de `0x100..0x130` (com `wParam` 0 e 23), bombeando os timers entre cada um, e nenhum produz desenho.
@@ -117,8 +126,8 @@ O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele
 Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
 Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
 
-## 11. Próximos passos naturais
+## 12. Próximos passos naturais
 
-1. Descobrir quem deveria preencher `pApplet+0x3580` (widget/form ativo) — é esse ponteiro que falta para os eventos chegarem ao despachante de widget `0x1133EB14` e o RMUI desenhar.
+1. Implementar `0x0102FA3E` (1839 pedidos, hoje stub) — é a classe que o applet mais usa e a suspeita número um para o init OEM abortar antes de eleger o form ativo em `pApplet+0x3580`.
 2. Ligar `IDisplay::DrawText`/`BitBlt` ao rasterizador para capturar o primeiro frame (o applet já desenha; falta o sink).
 3. Levar este harness para dentro de `zeebo_lle_main` como estágio de boot do AppMgr, substituindo o caminho HLE atual do shell 274755.
