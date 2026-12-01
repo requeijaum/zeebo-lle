@@ -2467,6 +2467,43 @@ int main() {
             }
         }
 
+        // Experimento (ZWHEEL_LLE_DRAW_SWEEP=clsid): para o ultimo objeto criado com esse CLSID
+        // chama cada slot 4..40 como Draw(this, canvas, 0, 0), com `canvas` = primeiro objeto
+        // 0x01028e13 criado, e mostra quais slots alteram os contadores de IFont/IDisplay/IBitmap.
+        if (const char* ds = std::getenv("ZWHEEL_LLE_DRAW_SWEEP")) {
+            const u32 want = static_cast<u32>(std::strtoul(ds, nullptr, 0));
+            u32 w = 0, cv = 0;
+            for (const auto& c : h.created) {
+                if (c.clsid == want && c.obj) w = c.obj;
+                if (c.clsid == 0x01028e13u && c.obj && !cv) cv = c.obj;
+            }
+            u32 wvt = 0;
+            if (w) uc_mem_read(uc, w, &wvt, 4);
+            std::printf("    [draw-sweep] clsid=0x%08x obj=0x%08x vt=0x%08x canvas=0x%08x\n", want, w, wvt, cv);
+            auto total = [&]() {
+                u32 t = 0;
+                for (const auto& kv : h.font_slots) if (kv.first == 3) t += kv.second;
+                for (const auto& kv : h.disp_slots) if (kv.first >= 5) t += kv.second;
+                for (const auto& kv : h.bmp_slots) if (kv.first >= 3) t += kv.second;
+                return t;
+            };
+            if (w && wvt) {
+                u32 raw[32] = {0};
+                uc_mem_read(uc, wvt, raw, sizeof(raw));
+                std::printf("    [draw-sweep] vtbl:");
+                for (u32 x : raw) std::printf(" %x", x);
+                std::printf("\n");
+            }
+            for (u32 slot = 4; w && wvt && slot <= 40; ++slot) {
+                u32 fn = 0;
+                if (uc_mem_read(uc, wvt + slot * 4u, &fn, 4) != UC_ERR_OK || !fn) continue;
+                if (fn < 0x10000000u || fn >= 0x20000000u) continue;
+                const u32 t0 = total();
+                const int d0 = h.draws;
+                const u32 rc = call_guest(&h, fn, w, cv, 0, 0);
+                std::printf("    [draw-sweep] slot=%2u fn=0x%08x rc=0x%08x desenho+=%u draws+%d\n", slot, fn, rc, total() - t0, h.draws - d0);
+            }
+        }
         // Experimento: varre slots da vtable do RootForm com (form, 0x700) para
         // achar o método de pintura do RMUI. Falhas são esperadas (assinatura
         // diferente) e apenas contadas.
