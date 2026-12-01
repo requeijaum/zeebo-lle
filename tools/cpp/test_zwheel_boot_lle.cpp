@@ -3066,6 +3066,23 @@ int main() {
                     std::printf("    [extra-event] evt=0x%x wp=%u rc=%u draws+%d\n", ev, wp, rc, h.draws - before);
                 }
             }
+            // ZWHEEL_LLE_KEY_ROOT=1: entrega EVT_KEY (0x100) AVK 0xE000..0xE020 ao RootForm (0x01028E51) pelo
+            // HandleEvent (slot 3 da vtable do form) e mostra rc, draws e se o framebuffer mudou. O BREW entrega
+            // a tecla primeiro aos tratadores de widget e so depois ao applet.
+            if (std::getenv("ZWHEEL_LLE_KEY_ROOT")) {
+                u32 root_o = 0, root_vt = 0, he = 0;
+                for (const auto& c : h.created) if (c.clsid == 0x01028e51u && c.obj) { root_o = c.obj; root_vt = c.vt; }
+                if (root_o && root_vt) uc_mem_read(uc, root_vt + 12u, &he, 4);
+                std::printf("    [key-root] root=0x%08x vt=0x%08x HandleEvent=0x%08x\n", root_o, root_vt, he);
+                auto fbhash = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                for (u32 k = 0xE000u; he && k < 0xE020u; ++k) {
+                    const uint64_t h0 = fbhash();
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, he & ~1u, root_o, 0x100u, k, 0);
+                    pump();
+                    std::printf("    [key-root] AVK 0x%04x rc=%u draws+%d fb %s\n", k, rc, h.draws - before, fbhash() == h0 ? "igual" : "MUDOU");
+                }
+            }
             for (const auto& e : battery) {
                 const int before = h.draws;
                 const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, e.evt, e.wp, 0);

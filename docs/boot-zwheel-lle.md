@@ -577,7 +577,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Descrição por modelo de visão do quadro: painel `x 33..607, y 101..411`, texto branco sobre o painel escuro (contraste alto), barra de rolagem em `x 586..597` com contorno vermelho. Falta: as letras de borda ainda ficam cortadas por 1 a 2 px (arredondamento do avanço), o tema `theme.bar` (cores/estilo dos widgets) e o painel/barra desenhados pela extensão de widgets em vez de por `DrawRect`.
 - `PASS draws=1574 timers=197 textos=24 eventos=57`. As imagens são arte proprietária: a captura não entra no repositório; reproduzir com `ZWHEEL_LLE_DUMP_UPDATE=285:/caminho/q.ppm`.
 
-## 71. Próximos passos naturais
+## 71. Entrada: o que já se sabe e o que as teclas fazem hoje
+
+- Correção de escopo: `pApplet+0x3580` **não** fica NULL no fim do boot (é escrito para `0x300FD940`, CLSID `0x01006C02`, em `0x10E9F96E`); o item "Pending" antigo da wiki era sobre uma fase anterior.
+- Os códigos de tecla da bateria do harness (`EVT_KEY_PRESS` 0x101 com `wParam` 20/21/23) não são códigos AVK do BREW. A documentação de referência do `zeebx-emu` dá `AVK_SELECT = 0xE015` (e `AVK_CLR = 0xE04A`, `AVK_0.. = 0xE030..`; as quatro setas não vêm com valor) e descreve que a tecla vai primeiro aos tratadores de widget e só depois ao applet.
+- Experimento novo, `ZWHEEL_LLE_KEY_ROOT=1`: entrega `EVT_KEY` (0x100) com `wParam` de `0xE000` a `0xE01F` ao `HandleEvent` (slot 3, `0x104269DF`) do RootForm (`0x30040CC8`, vtable `0x30040D9C`) e compara o framebuffer. Resultado: `rc = -2` em todos os valores, nenhum `draws` novo depois dos três primeiros (que são repinturas do `pump`) e framebuffer **igual** em todos. Entregues direto ao applet (`ZWHEEL_LLE_EXTRA_EVENTS="256:wp"`, mesma faixa) também não mudam nada.
+- Leitura: o `RootForm` devolve "não tratado" porque o foco/seleção está no formulário do Z-Pad (`0x301AE128`, filho `+0x1C` = `0x301AE144`) e nos widgets abaixo dele; as teclas precisam ser entregues ao widget com foco (ou o contêiner de foco precisa existir). O próximo passo é rastrear quem chama `HandleEvent` nos widgets (o de `widgets.mod` em `0x1133EB14`, que trata `0x100/0x104/0x110/0x112`) e descobrir o objeto de foco.
+
+## 72. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
