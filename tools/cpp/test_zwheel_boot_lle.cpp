@@ -131,6 +131,7 @@ static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
 static constexpr u32 IFILE_VT   = 0x2f003800u;
 static constexpr u32 IGL_OBJ    = 0x2f003900u, IGL_VT    = 0x2f001a00u;
 static constexpr u32 IEGL_OBJ   = 0x2f003b00u, IEGL_VT   = 0x2f001c00u;
+static constexpr u32 IIMG_OBJ   = 0x2f003f00u, IIMG_VT   = 0x2f004000u;   // IImage (GIF de abertura)
 static constexpr u32 IHIST_OBJ  = 0x2f003d00u, IHIST_VT  = 0x2f003e00u;
 static constexpr u32 APPCTX_OBJ = 0x2f003000u;
 // Canvas do harness: buffer RGB565 real entregue ao applet como "bitmap do
@@ -151,7 +152,8 @@ static constexpr u32 MOD_CODE = 0x16000200u;  // + 0x200 = AEEMod_Load real
 // Famílias: trampolim = base(fam) + slot.
 enum Fam : int {
     F_ISHELL = 0, F_IDISPLAY, F_IFILEMGR, F_IFONT, F_IENV, F_IBITMAP,
-    F_ISCB, F_ISIG, F_IHEAP, F_IFILE, F_IHIST, F_IGL, F_IEGL
+    F_ISCB, F_ISIG, F_IHEAP, F_IFILE, F_IHIST, F_IGL, F_IEGL,
+    F_IIMG = 14   // base 14*64 = 896: logo depois de IGL/IEGL
 };
 static constexpr u32 kStride = 64u;
 static constexpr u32 kGlSize = 96u;
@@ -174,6 +176,7 @@ static u32 fam_vtbl(int fam) {
         case F_IHIST:   return IHIST_VT;
         case F_IGL:     return IGL_VT;
         case F_IEGL:    return IEGL_VT;
+        case F_IIMG:    return IIMG_VT;
         default:        return 0;
     }
 }
@@ -257,6 +260,8 @@ struct Harness {
     u32 tail[64] = {0};
     u32 tail_n = 0;
     u32 prev_pc = 0;
+    int avf_log = 0;
+    u32 avf_prev = 0;
     int shell_slot_log = 0;
     int probe_depth = 0;           // aninhamento das sondas por modulo
     u32 probe_va = 0;              // faixa vigiada durante a sonda por modulo
@@ -515,6 +520,14 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (pc == 0x1606C7BCu) {
         std::printf("    [surface-ret] rc=0x%08x (0 = ok)\n", r0);
     }
+    if (pc >= 0x16001910u && pc < 0x16001b20u && std::getenv("ZWHEEL_LLE_TRACE_AVF") &&
+        h->avf_log < 120) {
+        if (pc != h->avf_prev + 4u) {
+            ++h->avf_log;
+            std::printf("    [avf] %x>%x r0=0x%08x\n", h->avf_prev - 0x16000000u, pc - 0x16000000u, r0);
+        }
+        h->avf_prev = pc;
+    }
     // Caminho de UI em tectoy+0xBB80: pontos de decisao (erro x sucesso).
     if (pc == 0x1600BB80u || pc == 0x1600BBE0u || pc == 0x1600BC14u || pc == 0x1600BC24u ||
         pc == 0x1600BED0u) {
@@ -719,10 +732,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 // (ex.: controle de sistema 0x01006C02) tem construtor aqui.
                 {
                     u32 ctor = 0;
-                    for (u32 a = 0x10c3a018u; a < 0x10c3a800u; a += 16u) {
-                        u32 rec[4] = {0, 0, 0, 0};
-                        if (uc_mem_read(uc, a, rec, 16) != UC_ERR_OK) break;
-                        if (rec[0] == clsid && rec[2] == 0 && (rec[3] & 1u)) { ctor = rec[3]; break; }
+                    // Duas regioes com o mesmo formato de registro: classes de
+                    // sistema (0x10C3A018) e classes de midia (0x113CD9F8).
+                    const u32 regions[2][2] = {{0x10c3a018u, 0x10c3a800u}, {0x113cd9f8u, 0x113cdb80u}};
+                    for (const auto& rg : regions) {
+                        for (u32 a = rg[0]; a < rg[1] && !ctor; a += 16u) {
+                            u32 rec[4] = {0, 0, 0, 0};
+                            if (uc_mem_read(uc, a, rec, 16) != UC_ERR_OK) break;
+                            if (rec[0] == clsid && (rec[3] & 1u)) ctor = rec[3];
+                        }
                     }
                     if (ctor) {
                         const u32 z0 = 0;
@@ -799,6 +817,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     if (it->pfn == r1 && it->puser == r2) { h->timers.erase(it); break; }
                 }
                 out = 0;
+                break;
+            }
+            if (slot == 19) {  // LoadImage(this, path=r1, ...): IImage se o arquivo existe no VFS
+                const std::string raw = read_cstr(uc, r1);
+                const bool has = h->vfs.count(norm_vfs(raw)) != 0;
+                h->opened_all.push_back(raw);
+                if (g_verbose) std::printf("    [LoadImage] '%s' -> %s\n", raw.c_str(), has ? "IImage" : "AUSENTE");
+                if (!has) h->missed.push_back(raw);
+                out = has ? IIMG_OBJ : 0;
                 break;
             }
             if (slot == 21) {  // SendEvent(this, flags=r1, cls=r2, evt=r3, wp=[sp], dwp=[sp+4])
@@ -1036,6 +1063,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
+            out = 0;
+            break;
+        }
+        case F_IIMG: {
+            // IImage do GIF de abertura: so existe para o titulo poder configurar
+            // (SetParm etc.) — nao decodifica nada.
+            if (slot <= 1) { out = 1; break; }
             out = 0;
             break;
         }
@@ -1397,6 +1431,7 @@ int main() {
             {IFONT_OBJ, IFONT_VT},   {IENV_OBJ, IENV_VT},   {IBMP_OBJ, IBMP_VT},
             {IHEAP_OBJ, IHEAP_VT},   {ISCB_OBJ, ISCB_VT},   {ISIG_OBJ, ISIG_VT},
             {IGL_OBJ, IGL_VT},       {IEGL_OBJ, IEGL_VT},   {IHIST_OBJ, IHIST_VT},
+            {IIMG_OBJ, IIMG_VT},
         };
         for (const auto& o : objs) uc_mem_write(uc, o.obj, &o.vt, 4);
         // O bitmap do dispositivo aponta para o canvas: +0x08 e onde o codigo do
@@ -1428,6 +1463,7 @@ int main() {
         fill(F_IHIST, IHIST_VT, 64);
         fill(F_IGL, IGL_VT, kGlSize);
         fill(F_IEGL, IEGL_VT, kGlSize);
+        fill(F_IIMG, IIMG_VT, 64);
 
         // vtable de IFile: só um despachante (família F_IFILE não tem objeto fixo)
         for (u32 s = 0; s < 64u; ++s) {
@@ -1698,8 +1734,13 @@ int main() {
                     std::printf(" %x>%x", h.tail[i % 64u] - 0x16000000u, h.tail[(i + 1) % 64u] - 0x16000000u);
                 std::printf("\n");
             }
-            std::snprintf(msg, sizeof(msg), "HandleEvent(EVT_APP_START) == 0 (rc=%u)", src);
-            check(src == 0, "app-start", msg);
+            // BREW: HandleEvent devolve TRUE quando trata o evento. Ate aqui o
+            // EVT_APP_START devolvia 0 porque a cadeia de init abortava no primeiro
+            // erro (DLQUEUE_Init, system control, GIF, form de video); com todas as
+            // dependencias atendidas ele devolve 1, e esse e o portao.
+            std::snprintf(msg, sizeof(msg),
+                          "HandleEvent(EVT_APP_START) == TRUE: cadeia de init concluida (rc=%u)", src);
+            check(src == 1, "app-start", msg);
         } else {
             check(false, "app-start", "sem pApplet/HandleEvent para iniciar o applet");
         }

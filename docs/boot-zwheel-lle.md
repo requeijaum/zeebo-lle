@@ -228,7 +228,16 @@ O firmware tem uma **tabela de classes** em `APPS 0x10C3A018..`: registros de 16
 Efeito medido: o controle de sistema é criado (`0x300FD538`) e, pela primeira vez, o título agenda timers: `IShell` slot 11 (`SetTimer`) chamado 401 vezes.
 Ainda restam no stub a typeface e o HID, e o `EVT_APP_START` continua terminando no mesmo ponto: `Tectoy.c: Couldn't create animation video form` (`tectoy.mod+0x6DEFC`, que chama o construtor em `+0x1910` com `(this+0x2c, this, shell, display)`).
 
-## 23. Próximos passos naturais
+## 23. `EVT_APP_START` devolve TRUE pela primeira vez
+
+O último abortador era o form de vídeo de abertura (`AnimationVideo_Form.c`, `tectoy.mod+0x1910`), que tem dois passos que falhavam:
+- `opening_low.gif`: o título pede `IShell` slot 19 (carregar imagem) com o nome do arquivo e só segue se vier um objeto. O arquivo existe no pacote; o harness devolvia 0. Agora o slot 19 devolve um `IImage` mínimo (família `F_IIMG`, sem decodificar nada) quando o nome está no VFS.
+- `sounds_loading.wav`: pede a classe `0x0100550D` (mídia). Ela não está na tabela de sistema, mas há uma segunda região de registros com o mesmo formato `{clsid, flags, X, ctor}` em `APPS 0x113CD9F8` (`0x0100550D`→`0x11072EB9`, `0x01005503`, `0x01005509`, `0x0105F3A9`…). O harness consulta as duas regiões.
+Com isso o `HandleEvent(EVT_APP_START)` devolve **1 (TRUE)**. Até aqui o gate `app-start` exigia `== 0`, que só era verdade porque o evento abortava no primeiro erro de init; o gate agora exige `== 1` e descreve a cadeia concluída.
+Medido depois disso: `IShell` slot 36 usado 104 vezes (log `LCT_GetSystemMode = %d` em laço), `SetTimer` 298 vezes, `gl=1`.
+Continua sem pintar: canvas com 0 pixels e `IDisplay` em `0:4 1:3 16:1 18:3 19:3`. Restam no stub a typeface (`0x01035156`) e o HID (`0x0106C411`).
+
+## 24. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
