@@ -528,7 +528,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Chamar o guest de dentro de um hook de código derruba o Unicorn (`core dumped`); chamadas adiadas para o retorno de `call_guest` de profundidade 0 funcionam. Todo esse código foi descartado; o que resta são só os rastreadores da seção 62.
 - Próximo passo concreto: desmontar a vtable de `0x01028E3F` (ler os ponteiros em `[0x301AE128]`) para achar o slot de `SetExtent` (o que chama `0x1135C060`), e testá-lo com o adiamento acima.
 
-## 64. Próximos passos naturais
+## 64. A vtable de `0x01028E3F` não é a interface de `SetExtent`
+
+- `ZWHEEL_LLE_TRACE_STYLE=1` imprime também `[vtable-filho]`, `[vtable-base]` e `[vtable-raiz]` no momento em que o raiz adota um formulário. O objeto base de `0x01028E3F` (`0x30346998`) tem 10 slots: `113407D1 1135C955 1135C935 113412B5 11341427 113411B3 11341669 1134118F 1135CA01 1135C87D`; o filho adicionado ao raiz (`base + 0x1C`) tem outra vtable (`11339AA1 11339AB1 11339AA9 11341199 11341711 1134109D 11341069 11341695 …`).
+- O slot 7 do base (`0x1134118F`) é um thunk (`this += 0xC8`, chama `0x1135C4B8`), e `0x1135C4B8` compara `r1` com `0`/`[r0]` e chama `0x1135C320`: tem forma de `QueryInterface`/busca de interface, não de `SetExtent` (por isso a chamada de teste da seção 63 devolveu 0 sem tocar em extent). Também `0x113411B2` (o "AddChild" das seções 62/63) usa `this + 0xC8` e `0x1135C320` com `r1`/`r2` como seletores: provavelmente é `QueryInterface`-like com índice/posição e não `AddChild` puro. Os nomes das seções 62/63 ficam como "inferidos" para esse endereço.
+- O contêiner `0x01028E3F` da primeira tela (`0x300FDC38`) também nunca recebe `SetExtent`; só o `0x01028E19` filho recebe 640x480 do título. Logo o layout dos filhos de `0x01028E3F` não depende de um `SetExtent` do próprio contêiner, e a hipótese "falta um `SetExtent` no formulário" (seção 62) está enfraquecida: precisa de uma segunda explicação (por exemplo o extent vir do `0x01028E19`/`0x01028E36` pais, ou de uma propriedade/estilo lida por `0x1135C320`).
+- Próximo passo: ler `0x1135C320` e `0x1135C4B8` (o que buscam em `this + 0xC8`) e descobrir de onde `0x01028E36`/`0x01028E26` tiram a largura disponível (o `-70` do texto longo: `-70 = largura - 70`?) em vez de procurar um `SetExtent` ausente.
+
+## 65. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

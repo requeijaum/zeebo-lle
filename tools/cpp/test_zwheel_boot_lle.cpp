@@ -746,6 +746,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         u32 ext[2] = {0, 0}, cext[2] = {0, 0};
         uc_mem_read(uc, r0 + 0x10u, ext, 8);
         uc_mem_read(uc, r1 + 0x10u, cext, 8);
+        if (r2 == 1u && r0 == 0x30040E30u) {   // so no adotar do formulario pelo raiz: vtable do filho e do pai
+            u32 vtc = 0, vtp = 0, fc[16] = {0}, fp[16] = {0};
+            uc_mem_read(uc, r1, &vtc, 4); uc_mem_read(uc, r0, &vtp, 4);
+            uc_mem_read(uc, vtc, fc, sizeof(fc)); uc_mem_read(uc, vtp, fp, sizeof(fp));
+            std::printf("    [vtable-filho 0x%08x]", r1);
+            for (u32 v : fc) std::printf(" %08x", v);
+            { u32 vb = 0, fb[24] = {0}; uc_mem_read(uc, r1 - 0x1Cu, &vb, 4); uc_mem_read(uc, vb, fb, sizeof(fb));
+              std::printf("\n    [vtable-base 0x%08x]", r1 - 0x1Cu); for (u32 v : fb) std::printf(" %08x", v); }
+            std::printf("\n    [vtable-raiz]");
+            for (u32 v : fp) std::printf(" %08x", v);
+            std::printf("\n");
+        }
         std::printf("    [add-child] pai=0x%08x (ext %dx%d) filho=0x%08x (ext %dx%d) pos=%d lr=0x%08x\n", r0, static_cast<int>(ext[0]), static_cast<int>(ext[1]),
                     r1, static_cast<int>(cext[0]), static_cast<int>(cext[1]), static_cast<int>(r2), lr);
     }
