@@ -424,7 +424,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Conteúdo medido: os `Update` 1, 2 e 5 mostram a tela **toda branca** (`0xFFFFFF00` em `DrawRect` do contêiner raiz, depois de quatro limpezas pretas por quadro) e o 50 mostra tudo preto; o `.ppm` final é preto com o retângulo vermelho do autoteste. Ou seja, a sequência hoje é fundo branco e depois fundo preto, sem texto nem imagem: o GIF `opening_low.gif` é entregue por `IImage` (slots 0/1/4/5, sem decodificação no harness) e o texto passa por `IDisplay` slot 4 (7 chamadas) sem produzir `textos`.
 - Um quadro (3º `Update`) são: `Update`, `SetClipRect`, consulta do slot 22, quatro `DrawRect` pretos (`0x1133BA2B`), recortes aninhados (`0x1133E801/E815/E975`, `0x11344CDB/E37`) e um `DrawRect` `0xFFFFFF00`.
 
-## 48. Próximos passos naturais
+## 48. O primeiro texto desenhado é uma mensagem de erro (e a causa)
+
+- O primeiro `DrawText` real (`IDisplay` slot 4, `r1 = 0x8000`, `r2` = texto, `r3` = nº de caracteres, `x`/`y` em `[sp]`/`[sp+4]`, chamado por `0x113572FD`) desenha `Não foi possível inicializar.` em (204, 232). O critério do stub para distinguir `DrawText` de `GetDestination` passou de `r1 < 0x1000` para `r1 < 0x10000000` (ponteiros de pilha/heap continuam sendo `GetDestination`).
+- Essa string é o id 1002 de `tectoy_pt.brf`. Quem a pede é a rotina `0x1607051C` (`ShowMessage(this, id)`), chamada de `0x1606EE48` depois de `Couldn't create z-pad instruction form (3)` e `Unable to launch z-pad intructions form: 3` (mensagens de depuração do título). O erro 3 é `ECLASSNOTSUPPORT`: a tela de instruções do Z-Pad cria a classe de widget `0x01028E26`, que pede `widgets.mif` (ausente dos dumps) e cai no stub.
+- Com `ZWHEEL_LLE_FAKE_MIF=1` (trata `widgets.mif` como imagem vazia) o erro some, o título desenha `Z-Pad` e o boot termina sem `[FAULT]`. Sem a variável há 12 `[FAULT]` nos callbacks de ouvinte do display (`0x11354159` lê `[0]` de um widget incompleto, `0x11354190`).
+- O harness só registra o texto (`INFO:frame-draws ... 2 texto(s)`); não há rasterização de glifos, então o `.ppm` continua preto. Ferramentas: `ZWHEEL_LLE_TRACE_STR=1` imprime quem pede cada string (`[show-msg]`, `[str-caller]`), `ZWHEEL_LLE_TRACE_S4`/`TRACE_FRAME`/`TRACE_DISP` imprimem os argumentos do `IDisplay`.
+
+## 49. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

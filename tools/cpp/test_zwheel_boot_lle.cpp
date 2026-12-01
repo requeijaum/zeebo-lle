@@ -557,6 +557,22 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             uc_mem_write(uc, r0 + 0x10u, nx, 8);
         }
     }
+    if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
+        std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
+    }
+    if (pc == 0x16079668u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
+        // quem pediu a string: varre a pilha atras de enderecos de retorno no tectoy.mod
+        u32 spv = 0, ids = 0;
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_reg_read(uc, UC_ARM_REG_R7, &ids);
+        std::printf("    [str-caller] r7(id)=%u sp=0x%08x pilha:", ids, spv);
+        for (u32 k = 0; k < 96; ++k) {
+            u32 w = 0;
+            uc_mem_read(uc, spv + k * 4u, &w, 4);
+            if (w >= 0x16000000u && w < 0x160a0000u) std::printf(" +%u:%08x", k * 4u, w);
+        }
+        std::printf("\n");
+    }
     if (pc == 0x113514CAu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_INVAL")) {   // raiz: apos acumular o retangulo sujo
         u32 r4v = 0, a24 = 0, a28 = 0, a2c = 0, rw = 0, rh = 0;
         uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
@@ -838,7 +854,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     // volta ao mapeamento antigo. Os contadores de INFO usam o slot cru.
     const u32 slot = (fam == F_IDISPLAY && !std::getenv("ZWHEEL_LLE_DISPLAY_NOSHIFT"))
                          ? ((raw_slot >= 5 && raw_slot <= 19) ? raw_slot + 1u
-                            : (raw_slot == 4 && r1 < 0x1000u) ? 5u : raw_slot)
+                            : (raw_slot == 4 && r1 < 0x10000000u) ? 5u : raw_slot)
                          : raw_slot;
     if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(raw_slot)];
     if (fam == F_IBITMAP) ++h->bmp_slots[static_cast<int>(slot)];
@@ -1126,7 +1142,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         }
                     }
                 }
-                if (g_verbose) std::printf("    [LoadResString] '%s' id=%u -> %u B\n", raw.c_str(), r2, out);
+                if (g_verbose) std::printf("    [LoadResString] '%s' id=%u -> %u B lr=0x%08x\n", raw.c_str(), r2, out, lr);
                 break;
             }
             if (slot == 41) {   // LoadResDataEx(this, pszResFile=r1, nResID=r2, ResType=r3, pBuf=[sp], pnSize=[sp+4])
@@ -1264,6 +1280,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             // deslocamento verificado em IShell). Clip = 19/20, DrawText = 5,
             // DrawRect = 6, BitBlt = 7, Update = 8, GetDeviceBitmap = 17.
             if (slot <= 1) { out = 1; break; }
+            if (raw_slot == 4 && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_S4")) {
+                u32 sw[4] = {0, 0, 0, 0};
+                uc_mem_read(uc, sp, sw, 16);
+                std::printf("    [IDisplay s4] r1=0x%08x r2=0x%08x r3=0x%08x sp0=0x%08x sp1=0x%08x sp2=0x%08x lr=0x%08x\n", r1, r2, r3, sw[0], sw[1], sw[2], lr);
+            }
             if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_FRAME")) {
                 static int upd = 0, nlog = 0;
                 if (raw_slot == 7) ++upd;
