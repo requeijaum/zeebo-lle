@@ -257,7 +257,16 @@ Diferente do ICM, repetir o construtor não ajuda (`ZWHEEL_LLE_TABLE_RETRY=1` mo
 Hipótese NÃO verificada: o construtor bloqueia esperando outra tarefa do firmware (espera por semáforo/mensagem) que o emulador não executa; se for isso, o caminho é dar ao harness um agendador mínimo de tarefas ou implementar essas duas classes nativamente. Falta confirmar qual valor o laço testa e quem o escreveria.
 Estado: o título continua sem chamar `IDisplay` para desenhar.
 
-## 26. Próximos passos naturais
+## 26. O "bloqueio de tarefa" era defeito do harness; o que vem depois são asserts do firmware
+
+A hipótese da seção 25 (construtor espera outra tarefa) estava errada. O laço em `0x1112FBFC..0x1112FC04` era causado pelo próprio harness:
+- `0x1112FBD8` é a função de lock do kernel (`lock(id 0..7)`). O harness tratava `0x1112FC08` como se fosse entrada de função e fazia `finish(0)` (volta para `lr`), mas esse endereço é a instrução `bl 0x11166E50` no meio da função; `lr` ainda apontava para `0x1112FBFC` e o código girava para sempre. Agora essa instrução é apenas pulada (`K_MUTEX_3`).
+- A mesma função desreferencia duas tabelas globais (`0x1145B520`, `0x1145B524`) que o boot do SO aloca e o harness não executa; elas eram NULL. O harness aloca duas tabelas de 8 palavras e grava os ponteiros.
+- `0x10B40C92` é um log de eventos de diagnóstico do kernel (anel de 5 palavras) cujos ponteiros também são NULL; passou a ser no-op (`K_DIAG_EVENT`).
+Efeito: a bancada cai de ~14 s para ~1,6 s, e as chamadas ao RootForm sobem de 58 para 84.
+Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora terminam em **semihosting `SYS_EXIT`** (`mov r0,#0x18; svc #0x123456`, razão `0x20026`): são asserts/abortos do firmware (`lr=0x10C9731F`, `0x11267D81`, `0x1041C310`). Ainda não sei quais condições os disparam; o ICM continua sendo criado na segunda chamada (`obj=0x301A9F00`).
+
+## 27. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

@@ -117,6 +117,7 @@ static constexpr u32 H_GETUPTIMEMS_2     = 0x111554acu;
 static constexpr u32 K_MUTEX_1           = 0x11166e98u;
 static constexpr u32 K_MUTEX_2           = 0x11166e50u;
 static constexpr u32 K_MUTEX_3           = 0x1112fc08u;
+static constexpr u32 K_DIAG_EVENT        = 0x10b40c92u;
 
 // Objetos de plataforma (endereços do harness, não do firmware).
 static constexpr u32 ISHELL_OBJ = 0x2f002000u, ISHELL_VT = 0x2f002100u;
@@ -264,6 +265,7 @@ struct Harness {
     u32 prev_pc = 0;
     int avf_log = 0;
     u32 img_pfn = 0, img_user = 0;
+    int spin_log = 0, spin_n = 0;
     bool win_on = false;
     u32 win_prev = 0, win_n = 0;
     std::pair<u32, u32> win_log[400];
@@ -521,9 +523,55 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         finish(h->uptime);
         return;
     }
-    if (pc == K_MUTEX_1 || pc == K_MUTEX_2 || pc == K_MUTEX_3) { finish(0); return; }
+    if (pc == K_MUTEX_1 || pc == K_MUTEX_2) { finish(0); return; }
+    // Log de eventos de diagnostico do kernel (anel de 5 palavras por evento; cabeca/tamanho
+    // em estruturas que o boot do SO inicializa e o harness nao executa). So diagnostico.
+    if (pc == K_DIAG_EVENT) { finish(0); return; }
+    // K_MUTEX_3 NAO e entrada de funcao: e a instrucao `bl 0x11166e50` no meio de
+    // 0x1112fbd8 (lock). finish() voltava para lr (=0x1112fbfc, do bl anterior) e girava
+    // para sempre; o correto e pular so essa instrucao.
+    if (pc == K_MUTEX_3) {
+        const u32 next = pc + 4u;
+        uc_reg_write(uc, UC_ARM_REG_PC, &next);
+        return;
+    }
+    if (pc == 0x1112FC0Cu && h->spin_n < 3) {
+        ++h->spin_n;
+        u32 a = 0, b = 0, ap = 0, bp = 0;
+        uc_mem_read(uc, 0x1112fc44u, &a, 4);
+        uc_mem_read(uc, 0x1112fc48u, &b, 4);
+        uc_mem_read(uc, a, &ap, 4);
+        uc_mem_read(uc, b, &bp, 4);
+        std::printf("    [lock-tables] [0x1112fc44]=0x%08x -> 0x%08x ; [0x1112fc48]=0x%08x -> 0x%08x\n", a, ap, b, bp);
+    }
+    if (pc == 0x1112FC04u && h->spin_log < 1) {   // despeja o codigo REAL em memoria
+        ++h->spin_log;
+        u32 w[20] = {0};
+        uc_mem_read(uc, 0x1112fbf0u, w, sizeof(w));
+        std::printf("    [spin-code] 0x1112fbf0:");
+        for (u32 x : w) std::printf(" %08x", x);
+        std::printf("\n    [spin-regs] r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x\n", r0, r1, r2, r3);
+        u32 cpsr = 0; uc_reg_read(uc, UC_ARM_REG_CPSR, &cpsr);
+        std::printf("    [spin-cpsr] 0x%08x (T=%u)\n", cpsr, (cpsr >> 5) & 1u);
+    }
+    if (pc >= 0x1112FBF8u && pc <= 0x1112FC10u && h->spin_n < 24 && h->spin_log >= 1) {
+        ++h->spin_n;
+        u32 ipv = 0, cp = 0;
+        uc_reg_read(uc, UC_ARM_REG_R12, &ipv);
+        uc_reg_read(uc, UC_ARM_REG_CPSR, &cp);
+        std::printf("    [spin-step] pc=0x%08x r0=0x%08x ip=0x%08x cpsr=0x%08x lr=0x%08x\n", pc, r0, ipv, cp, lr);
+    }
+    if (pc == 0x1112FC34u && h->spin_log < 6) {   // spinlock do firmware: swp r3,r2,[r1]; cmp r3,#0
+        ++h->spin_log;
+        u32 r6v = 0, sp0 = 0, caller = 0;
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6v);
+        uc_reg_read(uc, UC_ARM_REG_SP, &sp0);
+        uc_mem_read(uc, sp0 + 0x20, &caller, 4);   // lr empilhado por push {r0-r6,ip,lr}
+        std::printf("    [spinlock] lock#%u addr=0x%08x valor_anterior=%u chamador=0x%08x\n", r6v, r1, r3, caller);
+    }
     if (h->win_on) {   // janela de rastreio de saltos (ZWHEEL_LLE_TRACE_CTOR)
-        if (pc != h->win_prev + 4u && pc != h->win_prev + 2u && h->win_n < 400 && pc < TRAMP_BASE) {
+        static const bool all = std::getenv("ZWHEEL_LLE_TRACE_ALL") != nullptr;
+        if ((all || (pc != h->win_prev + 4u && pc != h->win_prev + 2u)) && h->win_n < 400 && pc < TRAMP_BASE) {
             h->win_log[h->win_n++] = {h->win_prev, pc};
         }
         h->win_prev = pc;
@@ -1340,8 +1388,13 @@ static u32 call_guest(Harness* h, u32 entry, u32 r0, u32 r1, u32 r2, u32 r3) {
         u32 pc = 0, sp_now = 0;
         uc_reg_read(uc, UC_ARM_REG_PC, &pc);
         uc_reg_read(uc, UC_ARM_REG_SP, &sp_now);
-        if (g_verbose) std::printf("    [FAULT] entry=0x%08x err=%s pc=0x%08x sp=0x%08x depth=%d\n",
-                                   entry, uc_strerror(err), pc, sp_now, g_depth);
+        if (g_verbose) {
+            u32 q[8] = {0}, lrf = 0;
+            for (int i = 0; i < 8; ++i) uc_reg_read(uc, UC_ARM_REG_R0 + i, &q[i]);
+            uc_reg_read(uc, UC_ARM_REG_LR, &lrf);
+            std::printf("    [FAULT] entry=0x%08x err=%s pc=0x%08x sp=0x%08x depth=%d lr=0x%08x r0-r7=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+                        entry, uc_strerror(err), pc, sp_now, g_depth, lrf, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+        }
         ret = 0xfffffffeu;
     }
     for (int i = 0; i < 16; ++i) uc_reg_write(uc, regs[i], &saved[i]);
@@ -1544,6 +1597,17 @@ int main() {
         fill(F_IEGL, IEGL_VT, kGlSize);
         fill(F_IIMG, IIMG_VT, 64);
         fill(F_IMED, IMED_VT, 64);
+        // Tabelas de lock do kernel (APPS 0x1145B520/0x1145B524): o firmware as aloca no
+        // boot do SO, que o harness nao executa. A funcao de lock em 0x1112FBD8 (id 0..7)
+        // desreferencia os dois ponteiros; com NULL ela escrevia em memoria nao mapeada.
+        {
+            const u32 owner_tbl = 0x2f004400u, lock_tbl = 0x2f004440u;
+            const u8 zeros[64] = {0};
+            uc_mem_write(uc, owner_tbl, zeros, sizeof(zeros));
+            uc_mem_write(uc, lock_tbl, zeros, sizeof(zeros));
+            uc_mem_write(uc, 0x1145b520u, &owner_tbl, 4);
+            uc_mem_write(uc, 0x1145b524u, &lock_tbl, 4);
+        }
 
         // vtable de IFile: só um despachante (família F_IFILE não tem objeto fixo)
         for (u32 s = 0; s < 64u; ++s) {
