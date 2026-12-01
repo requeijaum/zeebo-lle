@@ -542,7 +542,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     const u32 slot = idx % kStride;
     if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(slot)];
     if (fam == F_ISHELL)   ++h->shell_slots[static_cast<int>(slot)];
-    if (fam == F_ISHELL && (slot == 21 || slot == 42) && h->shell_slot_log < 16) {
+    if (fam == F_ISHELL && (slot == 21) && h->shell_slot_log < 400) {
         ++h->shell_slot_log;
         std::printf("    [shell-slot%d] r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
                     static_cast<int>(slot), r0, r1, r2, r3, lr);
@@ -1780,6 +1780,17 @@ int main() {
                 uc_mem_write(uc, h.p_applet + 0x2Cu, &icm_obj, 4);
                 std::printf("    [force-icm] pApplet+0x2C = 0x%08x\n", icm_obj);
             }
+            // Contrato de 0x7B0A: o titulo envia (cls, 0x7B0A, wp=4, dwp=&out) e le
+            // out se HandleEvent devolver != 0. Testa se algum estado do applet
+            // faz o handler preencher out.
+            for (u32 wpv : {0u, 1u, 2u, 3u, 4u, 5u}) {
+                const u32 outva = 0x2e0fd800u, z = 0xdeadbeefu;
+                uc_mem_write(uc, outva, &z, 4);
+                const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, 0x7B0Au, wpv, outva);
+                u32 o = 0; uc_mem_read(uc, outva, &o, 4);
+                std::printf("    [oem-7b0a] wp=%u rc=%u out=0x%08x%s\n", wpv, rc, o,
+                            o != z ? "  <- ESCRITO" : "");
+            }
             for (u32 evt = 0x7B00u; evt <= 0x7B16u; ++evt) {
                 for (u32 wp : {0u, icm_obj}) {
                     const int before = h.draws;
@@ -2145,6 +2156,18 @@ int main() {
                     s0 += b;
                 }
                 std::printf("INFO:stub-classes — %u pedido(s) cairam no stub:%s\n", tot, s0.c_str());
+            }
+            {
+                std::map<std::string, u32> ev;
+                for (const auto& e : h.events) {
+                    char b[48];
+                    std::snprintf(b, sizeof(b), "cls=0x%08x evt=0x%x", e.cls, e.evt);
+                    ++ev[b];
+                }
+                std::string s3;
+                for (const auto& [k, n3] : ev) s3 += " [" + k + " x" + std::to_string(n3) + "]";
+                std::printf("INFO:sendevent — %zu evento(s) enviados pelo titulo:%s\n",
+                            h.events.size(), s3.c_str());
             }
             if (!h.shell_slots.empty()) {
                 std::string s2;

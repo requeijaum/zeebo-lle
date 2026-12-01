@@ -205,7 +205,14 @@ Vigia de leitura nessa faixa (`pApplet+0x2100..pApplet+0x2130`) durante `EVT_APP
 O chamador continua em `+0x6C7F8` chamando `0xBB80` (montagem de UI) e trata o retorno, mas o caminho seguinte nunca chega a pintar.
 `INFO:shell-slots` fecha o quadro do contrato de shell usado pelo título: `0:74 1:15 2:6453 21:14 42:28` — só `AddRef`, `Release`, `CreateInstance` e dois métodos (21 e 42) são usados. Nenhuma chamada de timer, evento ou notificação de pintura.
 
-## 20. Próximos passos naturais
+## 20. IShell 21 e 42 não são canal de pintura
+
+O slot 21 do `IShell` é chamado 14 vezes, sempre pelo helper `tectoy.mod+0x6A314` (retorno em `+0x6A39C`) com `(shell, 0, cls=0x01070798, evt=0x7B0A, wp=4, dwp=&local)`: o applet pergunta **a si mesmo** por uma interface e lê `local` se o retorno for diferente de zero. Não é notificação de pintura.
+`HandleEvent(0x7B0A)` responde: `wp=4` devolve 1 e escreve um ponteiro de objeto em `*dwp` (`0x300278D8`), `wp=1` devolve 1 e escreve o nome `"pt  "`; `wp=0/2/3/5` devolvem 0 sem escrever. Comportamento idêntico com e sem ICM forçado em `pApplet+0x2C`.
+O slot 42 é chamado 28 vezes só de `isql.mod` (`0x10FC4B2F`/`0x10FC4B43`, `(shell, &buf, 0x64|4)`), durante a inicialização do SQLite — plataforma, não UI.
+Portanto o contrato de shell do título é só `CreateInstance` + um auto-pedido de interface + leitura de propriedade; o `INFO:sendevent` registra isso e `ZWHEEL_LLE_OEM_SWEEP=1` imprime o contrato de `0x7B0A` (`[oem-7b0a]`).
+
+## 21. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
