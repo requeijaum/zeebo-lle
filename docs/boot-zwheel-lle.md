@@ -456,7 +456,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Leitura: o retângulo do widget está sendo montado com um ponteiro do harness no lugar de `cx`/`cy` (os `int16` altos/baixos de `0x2F0006A0`). Isso aponta para um valor devolvido por um método que o stub implementa com um endereço (por exemplo, um método do `IFont`/`IBitmap`/`IImage` que devolve ponteiro onde o widget espera dimensões) e não para dados de estilo ausentes; a conclusão da seção 51 ("provável consequência do `widgets.mif` ausente") fica, portanto, **em aberto**.
 - Pendente: descobrir quem grava `0x2F0006A0` no widget `0x30201350` (o `ZWHEEL_LLE_WATCH` do endereço do campo ainda não foi apontado para o offset certo).
 
-## 53. Próximos passos naturais
+## 53. Correção da seção 52: não é ponteiro do harness
+
+- `ZWHEEL_LLE_WATCH_VAL=0xVALOR` (escritas de 32 bits com esse valor, ou de 16 bits com a metade baixa) mostrou que `0x6A0` e `0x2F00` são gravados **separadamente** como dois inteiros de 32 bits em `widget+0x2C/+0x30`, por `0x1135C06C/06E`, que é um `SetExtent(this, AEESize* p)` (`[this+0xC] = p->cx; [this+0x10] = p->cy`, depois notifica o pai). A coincidência com `0x2F0006A0` era só a leitura de dois `int16` adjacentes (`cx` baixo, `cy` alto de um `int32` mal interpretado pelo meu rastreador). Não há ponteiro do harness no retângulo; a hipótese da seção 52 está **errada**.
+- O que os dados mostram: em todas as chamadas de `SetExtent` observadas (3 widgets com `cx` = 0x280, 0x6A0 e 0x778) a altura `cy` é a mesma constante `0x2F00` (12032). Uma altura idêntica em widgets de larguras diferentes é um limite padrão para "altura sem restrição" no cálculo de preferência de tamanho, não a altura de um texto; os `cx` vêm da largura natural do texto (212 caracteres x 8 px = 1696 para o texto de 432 caracteres, quebrado em duas linhas de ~216, e 0x778 = 1912).
+- Origem de `0x2F00` e de quem passa esse `AEESize` a `SetExtent` (chamador em `0x1134B097`) ainda não foi lida; o próximo passo é decodificar o cálculo de preferência de tamanho do contêiner (`GetPreferredExtent`) e ver se `0x2F00` é uma constante do módulo ou vem de um valor de configuração (tema/`widgets.mif`).
+- Rastreadores: `ZWHEEL_LLE_TRACE_STYLE=1` agora também imprime `[extent-in]` (extent de entrada da rotina de borda) e `[size-write]` (código e registradores no `SetExtent`).
+
+## 54. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

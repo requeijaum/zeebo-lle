@@ -574,6 +574,22 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         for (int i = 0x30; i < 0x70; ++i) std::printf(" %02x", blk[i]);
         std::printf("\n");
     }
+    if (pc == 0x1133EA6Au && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 r6v = 0, w[4] = {0, 0, 0, 0}, spv = 0;
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6v);
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_mem_read(uc, r6v, w, 16);
+        std::printf("    [extent-in] r6=0x%08x [r6..]=%08x %08x %08x %08x sp=0x%08x\n", r6v, w[0], w[1], w[2], w[3], spv);
+    }
+    if (pc == 0x1135C06Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u8 code[0x60] = {0};
+        uc_mem_read(uc, 0x1135C030u, code, sizeof(code));
+        std::printf("    [size-write] code@0x1135c030:");
+        for (u8 b : code) std::printf("%02x", b);
+        std::printf("\n    [size-write] r0-r7:");
+        for (int r = UC_ARM_REG_R0; r <= UC_ARM_REG_R7; ++r) { u32 v = 0; uc_reg_read(uc, r, &v); std::printf(" %08x", v); }
+        std::printf("\n");
+    }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
     }
@@ -1900,6 +1916,26 @@ static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, 
             uc_reg_read(uc, UC_ARM_REG_LR, &lrv);
             std::printf("    [watch] 0x%08llx size=%d val=0x%llx pc=0x%08x lr=0x%08x depth=%d\n",
                         static_cast<unsigned long long>(addr), size, static_cast<unsigned long long>(value), pcv, lrv, g_depth);
+        }
+    }
+    // ZWHEEL_LLE_WATCH_VAL=0xVALOR: loga escritas de 32 bits com esse valor (ou de 16 bits com a
+    // metade baixa), para achar quem grava um ponteiro do harness onde se esperava um numero.
+    {
+        static const char* vv = std::getenv("ZWHEEL_LLE_WATCH_VAL");
+        static u32 want = 0;
+        static bool vparsed = false;
+        if (vv && !vparsed) { vparsed = true; want = static_cast<u32>(std::strtoul(vv, nullptr, 0)); }
+        static int vn = 0;
+        const bool hit = vv && vn < 30 &&
+                         ((size == 4 && static_cast<u32>(value) == want) ||
+                          (size == 2 && (static_cast<u32>(value) & 0xffffu) == (want & 0xffffu) && (want & 0xffffu) > 0x100u));
+        if (hit) {
+            ++vn;
+            u32 pcv = 0, lrv = 0;
+            uc_reg_read(uc, UC_ARM_REG_PC, &pcv);
+            uc_reg_read(uc, UC_ARM_REG_LR, &lrv);
+            std::printf("    [watch-val] 0x%08llx size=%d val=0x%llx pc=0x%08x lr=0x%08x\n",
+                        static_cast<unsigned long long>(addr), size, static_cast<unsigned long long>(value), pcv, lrv);
         }
     }
     // Quem escreve no canvas? (ZWHEEL_LLE_CANVAS_WRITERS=1): primeiras escritas com PC/LR.
