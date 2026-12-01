@@ -270,7 +270,7 @@ struct Harness {
     int spin_log = 0, spin_n = 0, list_n = 0, cw_n = 0;
     bool win_on = false;
     u32 win_prev = 0, win_n = 0;
-    std::pair<u32, u32> win_log[400];
+    std::pair<u32, u32> win_log[20000];
     std::vector<std::pair<u32, u32>> resume_q;   // ISHELL_Resume: callbacks do proximo turno do laco
     u32 avf_prev = 0;
     int shell_slot_log = 0;
@@ -401,6 +401,14 @@ static std::string lower_slash(std::string s) {
 
 static std::string norm_vfs(const std::string& raw) {
     std::string p = lower_slash(raw);
+    // "~0x01070798/arquivo" (ou "fs:/~0x.../arquivo"): diretorio do modulo da classe dada.
+    {
+        const size_t t0 = p.compare(0, 4, "fs:/") == 0 ? 4 : 0;
+        if (p.compare(t0, 3, "~0x") == 0) {
+            const size_t sl = p.find('/', t0);
+            p = sl == std::string::npos ? std::string() : p.substr(sl + 1);
+        }
+    }
     if (p.size() < 4 || p.compare(0, 4, "fs:/") != 0) {
         std::string rel = (!p.empty() && p.front() == '/') ? p.substr(1) : p;
         while (rel.compare(0, 2, "./") == 0) rel.erase(0, 2);   // ".\\x.wav" == "x.wav"
@@ -600,7 +608,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (h->win_on) {   // janela de rastreio de saltos (ZWHEEL_LLE_TRACE_CTOR)
         static const bool all = std::getenv("ZWHEEL_LLE_TRACE_ALL") != nullptr;
         if ((all || (pc != h->win_prev + 4u && pc != h->win_prev + 2u)) && pc < TRAMP_BASE) {
-            h->win_log[h->win_n++ % 400u] = {h->win_prev, pc};
+            h->win_log[h->win_n++ % 20000u] = {h->win_prev, pc};
         }
         h->win_prev = pc;
     }
@@ -843,6 +851,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                             if (rec[0] == clsid && (rec[3] & 1u)) ctor = rec[3];
                         }
                     }
+                    // Classes de plataforma que exigem o SO inteiro (timers/tarefas do kernel): o
+                    // construtor entra numa recursao do firmware sem devolver objeto. Respondem
+                    // ECLASSNOTSUPPORT (20), como num aparelho sem o recurso, a menos que
+                    // ZWHEEL_LLE_RUN_OS_CTORS=1 force o construtor real.
+                    if (ctor && (clsid == 0x01011811u || clsid == 0x01006c01u) &&
+                        !std::getenv("ZWHEEL_LLE_RUN_OS_CTORS")) {
+                        const u32 z1 = 0;
+                        uc_mem_write(uc, r2, &z1, 4);
+                        out = 20;
+                        std::printf("    [class-table] clsid=0x%08x -> ECLASSNOTSUPPORT (ctor do SO nao executado)\n", clsid);
+                        break;
+                    }
                     if (ctor && clsid == 0x0100550du && !std::getenv("ZWHEEL_LLE_REAL_MEDIA")) {
                         poke(r2, IMED_OBJ);
                         out = 0;
@@ -859,8 +879,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         if (wtrace) {
                             h->win_on = false;
                             std::printf("    [ctor-trace] clsid=0x%08x saltos:", clsid);
-                            for (u32 i = h->win_n > 70 ? h->win_n - 70 : 0; i < h->win_n; ++i)
-                                std::printf(" %x>%x", h->win_log[i % 400u].first, h->win_log[i % 400u].second);
+                            // Mostra os saltos ANTES do primeiro 0x10E89230 (entrada do percorredor da lista).
+                            u32 stop = h->win_n > 20000u ? 20000u : h->win_n;
+                            for (u32 i = 0; i < stop; ++i)
+                                if (h->win_log[i].second == 0x10e89230u) { stop = i; break; }
+                            for (u32 i = stop > 90 ? stop - 90 : 0; i < stop; ++i)
+                                std::printf(" %x>%x", h->win_log[i].first, h->win_log[i].second);
                             std::printf("\n");
                         }
                         u32 got = 0; uc_mem_read(uc, r2, &got, 4);
@@ -1593,6 +1617,11 @@ int main() {
         uc_mem_write(uc, 0xff000ff0u, &tls, 4);
         uc_mem_write(uc, tls + 4, &sub, 4);
         uc_mem_write(uc, sub + 8, &ienv, 4);
+        // Contexto da tarefa (sub = [tls+4]): +0x6c e o topo de uma pilha de ponteiros
+        // que o codigo de widgets/forms (0x108E5B98) empurra com `top += 4; *top = r4`.
+        // O boot do SO deixa isso apontando para uma area real; NULL escrevia em 0x4.
+        const u32 pushstack = 0x2f005000u - 4u;
+        uc_mem_write(uc, sub + 0x6c, &pushstack, 4);
     }
 
     // ---------------- objetos de plataforma + trampolins ----------------

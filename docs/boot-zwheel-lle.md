@@ -274,7 +274,15 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - **Defeito do harness corrigido:** o canvas estava mapeado em `0x2D000000`, dentro da pilha do guest (`0x2C000000..0x2E100000`). Quando essa recursão afundou a pilha até lá, o framebuffer encheu de dados de pilha e a bancada chegou a reportar `145077 pixels não-zero` sem que ninguém pintasse (ponteiros de código `0x10E8xxxx` e de pilha dentro do "frame"). O canvas foi movido para `0x34000000` e o relatório volta a `0 pixels`, que é o estado real. `ZWHEEL_LLE_CANVAS_WRITERS=1` mostra quem escreve no canvas e `ZWHEEL_LLE_DUMP_RAW` grava os bytes crus.
 - Nenhum pixel foi pintado de verdade até aqui.
 
-## 28. Próximos passos naturais
+## 28. Pilha de ponteiros do contexto de tarefa e caminhos `~classe/`
+
+- As classes `0x01011811` e `0x01006C01` exigem o SO inteiro (a recursão da seção 27) e nenhum dos dois devolve objeto. O harness agora responde `ECLASSNOTSUPPORT` (20) sem executar o construtor (`ZWHEEL_LLE_RUN_OS_CTORS=1` força o real). É uma escolha de escopo, não uma emulação: o título tem de lidar com a ausência.
+- O callback de `ISHELL_Resume` (`tectoy.mod+0x1750`) caía em escrita não mapeada em `0x108E5B9E`: `top = [ctx+0x6C] + 4; *top = r4`, com `ctx = [tls+4]` e `[ctx+0x6C] == 0`. É uma pilha de ponteiros do contexto de tarefa que o boot do SO inicializa; o harness aponta `ctx+0x6C` para uma área real (`0x2F005000`).
+- Pedidos de arquivo no formato `fs:/~0x01070798/tectoy_pt.brf` (o diretório do módulo da classe) não normalizavam; `norm_vfs` agora remove o prefixo `~0x…/`. Os `.brf` existem no pacote.
+- Efeito medido: chamadas ao RootForm 84 → 300, eventos 19 → 39, `IShell` slot 19 ×3, slot 41 ×12; a bancada continua em ~1,8 s.
+- Ainda 0 pixels e `IDisplay` inalterado (`0:4 1:3 16:1 18:3 19:3`). Pedidos que ainda caem no stub: `0x0102F67C` (×4, chamador `tectoy.mod+0x74FA4`), `0x01035156` e `0x0106C411`. A primeira chamada do ICM ainda termina em exceção em `0x1041C310`; a segunda funciona.
+
+## 29. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
