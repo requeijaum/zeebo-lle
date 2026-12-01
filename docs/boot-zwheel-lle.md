@@ -616,7 +616,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Experimento `ZWHEEL_LLE_KEY_WIDGET=0xOBJ[,..]`: `EVT_KEY` 0x100 com AVK de seta/SELECT direto ao `HandleEvent` de widget (`0x1133EB14`) de `0x3028C050` (texto longo), `0x301AE128`/`0x301AE144` (formulário) e `0x30040E4C` (contêiner): `rc=0` e framebuffer **igual** em todos. Esses objetos não são os "acessadores" a que o widget real responde (os `this` vistos em `[widget-he]` são estruturas de heap como `0x300106E4`/`0x30010AA0`), então o teste é negativo e não prova que o widget não trataria a tecla.
 - Próximo passo: rastrear o registro do tratador (slot 4 de widget, função em `+0x20` da estrutura) para saber quais funções do `tectoy` tratam `EVT_KEY` e em qual objeto, e entregar a tecla nesse objeto.
 
-## 77. Próximos passos naturais
+## 77. Quem chama o tectoy a partir dos widgets (tratadores) e o `-2`
+
+- `ZWHEEL_LLE_TRACE_CB=1` lista, por `lr`, a primeira função do `tectoy` chamada de dentro do código de `widgets`/`forms` (`0x113xxxxx`). Entre elas aparecem tratadores com a forma `fn(contexto, evento, parâmetro)`: `0x16067300` (Thumb; contexto `0x301AE288`, eventos `0x702` e `0x800`), `0x16067274` (`0x301AE288`), `0x1607CAB4` (`0x3021DBF8`) e `0x16077B2C` (contextos `0x3003CC30`, `0x300D7C78`). O `zeebx-emu` entrega a tecla a esse mesmo tipo de função com `[contexto, EVT_KEY, AVK, 0]`.
+- `ZWHEEL_LLE_KEY_FN=0xFN:0xCTX` chama o tratador com `EVT_KEY` (setas, SELECT, `0xE064`): `0x16067301`, `0x16077301` e `0x16077B2D` devolvem `rc=-2` (`0xFFFFFFFE`) para toda tecla e os de `0x16067274`/`0x1607CAB4` (endereço ARM; eram Thumb) devolvem 0, sempre com framebuffer **igual**. O mesmo `-2` aparece no `HandleEvent` do RootForm e do contêiner, então é muito provável que `-2` seja o código "não tratado" desses tratadores, e que os contextos testados não sejam os do Z-Pad em foco.
+- `ZWHEEL_LLE_KEY_WIDGET=auto` entrega `EVT_KEY` ao `HandleEvent` de widget de **todos** os 18 objetos vistos em `[widget-he]` (6 teclas cada): sempre `rc=0` e framebuffer igual; nenhum desses objetos guarda ponteiro de código do `tectoy` nos primeiros `0x80` bytes, ou seja, o tratador fica em estrutura apontada pelo widget, não no próprio objeto.
+- Falta: capturar o **registro** do tratador (slot 4 do widget: estrutura `HandlerDesc` com função e contexto) para saber qual par `(fn, contexto)` pertence ao texto longo/formulário do Z-Pad e dar `0x100` a ele; e conferir se o roteamento do foco (`0x711`/`0x713`) devolve o widget do texto.
+
+## 78. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

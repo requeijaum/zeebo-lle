@@ -730,6 +730,7 @@ static BarHit bar_lookup(const std::vector<u8>& b, u32 res_id, int want_type = 0
 // ---------------------------------------------------------------------------
 static u32 call_guest(Harness* h, u32 entry, u32 r0, u32 r1, u32 r2, u32 r3);
 
+static std::set<u32> g_wdg_this;   // 'this' vistos no HandleEvent de widget (0x1133EB14)
 static std::vector<u32>* g_keypc = nullptr;   // ZWHEEL_LLE_KEY_APPLET: PCs de modulo executados na entrega da tecla
 static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     auto* h = static_cast<Harness*>(ud);
@@ -943,6 +944,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         uc_mem_read(uc, spv, sv, 32);
         std::printf("    [scroll-clip] r4=0x%08x [r4..]=%08x %08x %08x %08x r5=%d r6=%d sp: %08x %08x %08x %08x %08x %08x %08x %08x\n", r4v, q[0], q[1], q[2], q[3],
                     static_cast<int>(r5v), static_cast<int>(r6v), sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6], sv[7]);
+    }
+    if (pc == 0x1133EB14u) g_wdg_this.insert(r0);
+    if (pc >= 0x16000000u && pc < 0x16090000u && (lr & ~1u) >= 0x11300000u && (lr & ~1u) < 0x11430000u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_CB")) {
+        static std::set<std::pair<u32, u32>> seen;
+        if (seen.insert({lr, 0}).second && seen.size() < 200)
+            std::printf("    [widget->tectoy] fn=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x lr=0x%08x\n", pc, r0, r1, r2, lr);
     }
     if (pc == 0x1133EB14u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_KEYS")) {
         static int nk = 0;
@@ -3113,11 +3120,34 @@ int main() {
                     std::printf("    [key-root] AVK 0x%04x rc=%u draws+%d fb %s\n", k, rc, h.draws - before, fbhash() == h0 ? "igual" : "MUDOU");
                 }
             }
+            if (const char* kf = std::getenv("ZWHEEL_LLE_KEY_FN")) {
+                // ZWHEEL_LLE_KEY_FN=0xFN:0xCTX: chama o tratador do tectoy (fn(ctx, evt, wp, dwp)) com EVT_KEY.
+                const u32 fn = static_cast<u32>(std::strtoul(kf, nullptr, 0));
+                const char* cc = std::strchr(kf, ':');
+                const u32 ctx = cc ? static_cast<u32>(std::strtoul(cc + 1, nullptr, 0)) : 0u;
+                auto fbk = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                for (u32 k : {0xE031u, 0xE032u, 0xE033u, 0xE034u, 0xE035u, 0xE064u}) {
+                    const uint64_t h0 = fbk();
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, fn, ctx, 0x100u, k, 0);
+                    pump();
+                    std::printf("    [key-fn] fn=0x%08x ctx=0x%08x AVK 0x%04x rc=%d draws+%d fb %s\n", fn, ctx, k, static_cast<int>(rc), h.draws - before, fbk() == h0 ? "igual" : "MUDOU");
+                }
+            }
             if (const char* kw = std::getenv("ZWHEEL_LLE_KEY_WIDGET")) {
                 // ZWHEEL_LLE_KEY_WIDGET=0xOBJ[,0xOBJ..]: entrega EVT_KEY (0x100) com AVK setas/SELECT ao HandleEvent
                 // de widget (widgets.mod 0x1133EB14) de cada objeto e mostra rc e se o framebuffer mudou.
                 auto fbh = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
                 std::string ks(kw);
+                if (ks == "auto") {
+                    for (u32 o : g_wdg_this) {   // procura ponteiros de codigo do tectoy (tratadores) nos 0x80 bytes do objeto
+                        u32 w[32] = {0};
+                        uc_mem_read(uc, o, w, sizeof(w));
+                        for (int i = 0; i < 32; ++i)
+                            if (w[i] >= 0x16000000u && w[i] < 0x16090000u) std::printf("    [widget-handler] obj=0x%08x +0x%02x = 0x%08x\n", o, i * 4, w[i]);
+                    }
+                }
+                if (ks == "auto") { ks.clear(); for (u32 o : g_wdg_this) { char b[16]; std::snprintf(b, sizeof(b), "0x%x,", o); ks += b; } }
                 size_t pp = 0;
                 while (pp < ks.size()) {
                     size_t e2 = ks.find(',', pp);
