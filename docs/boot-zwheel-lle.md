@@ -488,7 +488,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O `GetInfo` do `IImage` chamado de widgets agora lê o cabeçalho de `opening_low.gif` no VFS (`cx`, `cy`, `nColors`, `cxFrame = cx`) e só devolve zeros se o arquivo não existir; `ZWHEEL_LLE_IMG_INFO_SIZE=WxH` (agora também com 256 cores e `cxFrame = W`) continua como experimento. O layout `{cx, cy, nColors, bAnimated, cxFrame}` em `int16` é inferido (o `cxFrame` em `+8` e o `cy` em `+2` são os campos que o código lê).
 - Medido, boot padrão (`FAKE_MIF=0`): `PASS draws=1483 timers=169 textos=2 eventos=61`, 286 `Update`; com `FAKE_MIF=1`: `draws=1543 timers=192 textos=2 eventos=57`. A animação deixou de ser "falha silenciosa": o estado 3 é agora a conclusão de uma imagem estática.
 
-## 58. Próximos passos naturais
+## 58. Primeira imagem real na tela: o GIF de abertura
+
+- O wrapper de widgets configura o `IImage` por `SetParm` (slot 5): `nParm 8` = `IDisplay` de destino (`r2 = 0x2F002400`), `nParm 1` = origem (0, 0), `nParm 0` = tamanho (640 x 480), e então chama o slot 3 com `r1 = 0xFFFFFFFF`, `r2 = x`, `r3 = y`: `DrawFrame(this, nFrame = -1 (atual), x, y)`. Os nomes dos parâmetros e do slot 3 são inferidos pelos argumentos.
+- O harness agora tem um decodificador mínimo de GIF (`gif_decode_first`: LZW de 12 bits, paleta global/local, entrelaçamento, só o primeiro quadro) e, no slot 3 do `IImage`, copia o `opening_low.gif` (640x480) para o framebuffer em `(x, y)`; `ZWHEEL_LLE_NO_GIF_DRAW=1` desliga. O log verboso mostra `[GIF] DrawFrame 640x480 em (0,0) (update #N)`; no boot isso acontece nos `Update` 9, 26 e 64 (o `Update` 9 ainda é o fundo liso; o `Update` 10 já mostra a imagem completa, 256 cores).
+- Resultado visual (`ZWHEEL_LLE_DUMP_UPDATE=10:/caminho/q.ppm`), conferido por um modelo de visão: fundo branco, "Bem-Vindo ao zeebo!", o botão redondo com a bandeira do Brasil, a frase "Conecte-se a um mundo de jogos, internet e conteúdos educacionais." e três botões (`jogue`, `navegue`, `aprenda`). É a tela de boas-vindas da Z-Wheel, desenhada pelo caminho de código real do firmware (repintura do contêiner raiz → `IImage` → framebuffer). A captura não entra no repositório (arte proprietária).
+- `PASS: draws=1486 timers=169 textos=2 eventos=61`.
+
+## 59. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

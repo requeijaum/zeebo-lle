@@ -389,6 +389,117 @@ static void dump_fb_ppm(const Harness* h, const char* path) {
     }
 }
 
+// Decodificador minimo de GIF (primeiro quadro, sem entrelacamento exigido): devolve pixels RGB565.
+// Serve so para o GIF de abertura (1 quadro, 640x480, paleta global); ignora quadros seguintes.
+static bool gif_decode_first(const std::vector<u8>& g, int& W, int& H, std::vector<u16>& out) {
+    if (g.size() < 13 || g[0] != 'G' || g[1] != 'I' || g[2] != 'F') return false;
+    W = g[6] | (g[7] << 8);
+    H = g[8] | (g[9] << 8);
+    size_t p = 13;
+    std::vector<u8> pal;
+    if (g[10] & 0x80) {
+        const size_t n = 3u * (2u << (g[10] & 7));
+        if (p + n > g.size()) return false;
+        pal.assign(g.begin() + p, g.begin() + p + n);
+        p += n;
+    }
+    while (p < g.size()) {
+        const u8 b = g[p];
+        if (b == 0x21) {
+            p += 2;
+            while (p < g.size() && g[p]) p += g[p] + 1u;
+            ++p;
+        } else if (b == 0x2C) {
+            if (p + 10 > g.size()) return false;
+            const int ix = g[p + 1] | (g[p + 2] << 8), iy = g[p + 3] | (g[p + 4] << 8);
+            const int iw = g[p + 5] | (g[p + 6] << 8), ih = g[p + 7] | (g[p + 8] << 8);
+            const u8 fl = g[p + 9];
+            p += 10;
+            if (fl & 0x80) {
+                const size_t n = 3u * (2u << (fl & 7));
+                if (p + n > g.size()) return false;
+                pal.assign(g.begin() + p, g.begin() + p + n);
+                p += n;
+            }
+            const bool interlaced = (fl & 0x40) != 0;
+            if (p >= g.size()) return false;
+            const int minc = g[p++];
+            if (minc < 2 || minc > 11) return false;
+            std::vector<u8> data;
+            while (p < g.size() && g[p]) {
+                if (p + 1u + g[p] > g.size()) return false;
+                data.insert(data.end(), g.begin() + p + 1, g.begin() + p + 1 + g[p]);
+                p += g[p] + 1u;
+            }
+            std::vector<u8> idx;
+            idx.reserve(static_cast<size_t>(iw) * ih);
+            const int clear = 1 << minc, eoi = clear + 1;
+            std::vector<int> prefix(4096, -1);
+            std::vector<u8> suffix(4096, 0), stack;
+            int bits = minc + 1, next = eoi + 1, prev = -1;
+            u32 acc = 0;
+            int nacc = 0;
+            size_t di = 0;
+            for (int i = 0; i < clear; ++i) suffix[i] = static_cast<u8>(i);
+            while (idx.size() < static_cast<size_t>(iw) * ih) {
+                while (nacc < bits && di < data.size()) { acc |= static_cast<u32>(data[di++]) << nacc; nacc += 8; }
+                if (nacc < bits) break;
+                int code = static_cast<int>(acc & ((1u << bits) - 1u));
+                acc >>= bits;
+                nacc -= bits;
+                if (code == clear) { bits = minc + 1; next = eoi + 1; prev = -1; continue; }
+                if (code == eoi) break;
+                int cur = code;
+                stack.clear();
+                if (code >= next) {
+                    if (prev < 0) return false;
+                    int t = prev;
+                    while (prefix[t] >= 0) t = prefix[t];
+                    stack.push_back(suffix[t]);
+                    cur = prev;
+                }
+                while (cur >= clear) { stack.push_back(suffix[cur]); cur = prefix[cur]; }
+                stack.push_back(suffix[cur]);
+                const u8 first = stack.back();
+                for (auto it = stack.rbegin(); it != stack.rend(); ++it) idx.push_back(*it);
+                if (prev >= 0 && next < 4096) {
+                    prefix[next] = prev;
+                    suffix[next] = first;
+                    ++next;
+                    if (next == (1 << bits) && bits < 12) ++bits;
+                }
+                prev = code;
+            }
+            idx.resize(static_cast<size_t>(iw) * ih, 0);
+            out.assign(static_cast<size_t>(W) * H, 0);
+            for (int row = 0; row < ih; ++row) {
+                int dst = row;
+                if (interlaced) {
+                    int r = row, pass = 0;
+                    static const int start[4] = {0, 4, 2, 1}, step[4] = {8, 8, 4, 2};
+                    const int h8 = (ih + 7) / 8, h4 = (ih + 3) / 4, h2 = (ih + 1) / 2;
+                    const int cnt[3] = {h8, h4, h2};
+                    while (pass < 3 && r >= cnt[pass]) { r -= cnt[pass]; ++pass; }
+                    dst = start[pass] + r * step[pass];
+                }
+                for (int col = 0; col < iw; ++col) {
+                    const int x = ix + col, y = iy + dst;
+                    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                    const size_t c = 3u * idx[static_cast<size_t>(row) * iw + col];
+                    if (c + 2 >= pal.size()) continue;
+                    out[static_cast<size_t>(y) * W + x] = static_cast<u16>(((pal[c] >> 3) << 11) | ((pal[c + 1] >> 2) << 5) | (pal[c + 2] >> 3));
+                }
+            }
+            return true;
+        } else if (b == 0x3B) {
+            break;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
 static void fb_fill(Harness* h, int x, int y, int w, int cy, u16 color) {
     int x0 = x, y0 = y, x1 = x + w, y1 = y + cy;
     if (h->clip_active) {
@@ -1694,6 +1805,33 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     }
                 }
                 uc_mem_write(uc, r1, info, sizeof(info));
+                out = 0;
+                break;
+            }
+            if (slot == 3 && !std::getenv("ZWHEEL_LLE_NO_GIF_DRAW")) {
+                // DrawFrame(this, nFrame=r1 (-1 = atual), x=r2, y=r3) no IDisplay escolhido por
+                // SetParm(8, IDisplay): decodifica o GIF de abertura (1 quadro) e copia ao framebuffer.
+                static bool tried = false;
+                static int gw = 0, gh = 0;
+                static std::vector<u16> gpix;
+                if (!tried) {
+                    tried = true;
+                    for (const auto& kv : h->vfs) {
+                        if (kv.first.size() >= 15 && kv.first.rfind("opening_low.gif") == kv.first.size() - 15)
+                            gif_decode_first(kv.second, gw, gh, gpix);
+                    }
+                }
+                if (!gpix.empty()) {
+                    ++h->draws;
+                    const int dx = static_cast<int>(r2), dy = static_cast<int>(r3);
+                    for (int yy = 0; yy < gh; ++yy)
+                        for (int xx = 0; xx < gw; ++xx) {
+                            const int px = dx + xx, py = dy + yy;
+                            if (px < 0 || py < 0 || px >= Harness::kFbW || py >= Harness::kFbH) continue;
+                            h->fb[static_cast<size_t>(py) * Harness::kFbW + px] = gpix[static_cast<size_t>(yy) * gw + xx];
+                        }
+                    if (g_verbose) std::printf("    [GIF] DrawFrame %dx%d em (%d,%d) (update #%d)\n", gw, gh, dx, dy, h->frames);
+                }
                 out = 0;
                 break;
             }
