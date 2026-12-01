@@ -556,7 +556,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Problemas visíveis no `Update` 285 (conferido por modelo de visão): a quebra de linha está errada (as linhas se repetem e os `x` caem: 330, 140, -101...), o texto é branco sobre cinza (o painel PNG de fundo não é desenhado), os acentos saem como `?` (a conversão para a bitmap Latin-1 usa o texto UTF-8 do log; verificar os glifos) e o corte à direita é do recorte de 268 px.
 - Rastreadores novos: `ZWHEEL_LLE_TRACE_INTERSECT=1` (`[intersect]`, `[draw-clip-src]`, `[scroll-clip]`) e `[textwidget-draw]` em `ZWHEEL_LLE_TRACE_STYLE=1`.
 
-## 68. Próximos passos naturais
+## 68. Por que as linhas saem repetidas: as larguras vêm do motor TrueType real
+
+- O widget de texto desenha o **parágrafo inteiro** em cada linha visual, deslocando o `x` para a esquerda pelo início da linha e deixando o recorte do widget esconder o resto. No parágrafo 1 (52 caracteres) os `x` são 330, 140, -101 (deslocamentos 190 e 431); no 2 (111 caracteres) 330, 179, -51, -192, -419, -602 (151, 381, 522, 749, 932). Os deslocamentos **não são múltiplos de 8 nem de 7**, ou seja, não vêm do `MeasureText` do stub (8 px/caractere) nem do `IDisplay` (`nChars*7`, nunca chamado como medida: as 29 chamadas do slot 4 são `GetDestination`).
+- As larguras vêm do motor de fonte real: o `btfe` abre `tectoy.ttf` (`[OpenFile] 'tectoy.ttf' -> HIT`, depois de `fontsize.map` ausente), a fonte é Helvetica LT (1000 unidades/em, 388 glifos) e o `qcsans_ttf` também roda de XIP. A altura de linha 23 e os tamanhos 19/27/28/29 dos widgets sugerem corpo de 16 a 20 px (com 20 px a linha `usando o controle Dragon: ` mede 240 px, perto do deslocamento 241; com 16 px `Como controlar seu Zeebo` sem espaço final mede 189, perto do 190; os dois não fecham com o mesmo corpo, então o tamanho exato continua desconhecido).
+- Consequência: o `DrawText` do harness, que usa a fonte bitmap 8x12 com avanço de 8 px, mostra trechos errados em cada linha (texto repetido, cortado no meio das palavras). Para o texto sair legível o harness precisa usar as mesmas larguras do motor: opções (a) FreeType (headers em `/usr/include/freetype2`) com `tectoy.ttf` do VFS e o corpo que o motor usa; (b) obter do próprio `btfe` (chamada ao guest dentro do tratador do `DrawText`, que é um `svc` e pode reentrar) a largura/glifos. Falta descobrir de onde o corpo da fonte vem (`fontsize.map` ausente: padrão do motor, ou o argumento `r1 = 0x1B` de `get-font`).
+
+## 69. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
