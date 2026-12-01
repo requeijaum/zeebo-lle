@@ -609,7 +609,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - A cadeia de foco por `+0x20` termina logo: `0x30040CC8 -> 0x30040E4C` (vtable `0x30040E54`, slot 3 = `0x11341199`) e o campo `+0x20` seguinte já é um ponteiro de código. O slot 3 desse objeto **não é** `HandleEvent`: é o thunk de `+0xC8` para a busca em lista circular (`0x1135C320`, seção 64), que devolve `-2` para a chave `0x100` (`ZWHEEL_LLE_KEY_ROOT=2` mostra `rc=-2` para toda tecla). Corrige a hipótese de "entregar a tecla ao slot 3 do contêiner".
 - Em aberto: qual slot do contêiner/lista implementa `HandleEvent` e quem registra os tratadores de tecla da tela do Z-Pad (a referência descreve uma fila, com um tratador de `0x77300` que responde "tratei" a qualquer tecla); a nossa cadeia OEM ainda não termina (`INFO:oem-init`).
 
-## 76. Próximos passos naturais
+## 76. Eventos de foco existem; a tecla ainda não acha o tratador
+
+- A referência (`zeebx-emu`, documentação do Z-Wheel e `machine/widget.rs`) explica o desenho: cada widget guarda um **tratador** (função + contexto) registrado pelo jogo no slot 4 do widget (estrutura com a função em `+0x20`), e os seletores `0x700` (marca foco), `0x702` (habilitado para foco), `0x711` (define o filho em foco) e `0x713` (lê o foco) são eventos de foco; no aparelho o applet oferece `0x100` ao acessador do widget raiz e quem roteia a tecla ao widget em foco é a extensão de interface. O applet descarta `0x100` por conta própria (o `switch` de `0x7B424` só conhece 0..3, 8, 0x110, 0x400, 0x4EC).
+- Medido aqui (`ZWHEEL_LLE_TRACE_KEYS=1`, histograma de `[widget-he]`): o `HandleEvent` de widget recebe `0x700` (14x com `wp=1`, 4x com `wp=0`), `0x702` (11x), `0x711` (5x) e `0x712` (5x) durante o boot, ou seja, o código real do Z-Pad já marca e consulta foco; os eventos `0x801` (propriedades) dominam o resto.
+- Experimento `ZWHEEL_LLE_KEY_WIDGET=0xOBJ[,..]`: `EVT_KEY` 0x100 com AVK de seta/SELECT direto ao `HandleEvent` de widget (`0x1133EB14`) de `0x3028C050` (texto longo), `0x301AE128`/`0x301AE144` (formulário) e `0x30040E4C` (contêiner): `rc=0` e framebuffer **igual** em todos. Esses objetos não são os "acessadores" a que o widget real responde (os `this` vistos em `[widget-he]` são estruturas de heap como `0x300106E4`/`0x30010AA0`), então o teste é negativo e não prova que o widget não trataria a tecla.
+- Próximo passo: rastrear o registro do tratador (slot 4 de widget, função em `+0x20` da estrutura) para saber quais funções do `tectoy` tratam `EVT_KEY` e em qual objeto, e entregar a tecla nesse objeto.
+
+## 77. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

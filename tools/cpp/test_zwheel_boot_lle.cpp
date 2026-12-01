@@ -946,7 +946,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     }
     if (pc == 0x1133EB14u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_KEYS")) {
         static int nk = 0;
-        if (nk++ < 60) std::printf("    [widget-he] this=0x%08x evt=0x%04x wp=0x%04x lr=0x%08x\n", r0, r1, r2, lr);
+        if (nk++ < 100000) std::printf("    [widget-he] this=0x%08x evt=0x%04x wp=0x%04x lr=0x%08x\n", r0, r1, r2, lr);
     }
     if (pc == 0x16086534u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_HID")) {
         std::printf("    [hid-ctor] shell=0x%08x out=0x%08x lr=0x%08x\n", r0, r1, lr);
@@ -3111,6 +3111,26 @@ int main() {
                     const u32 rc = call_guest(&h, he & ~1u, root_o, 0x100u, k, 0);
                     pump();
                     std::printf("    [key-root] AVK 0x%04x rc=%u draws+%d fb %s\n", k, rc, h.draws - before, fbhash() == h0 ? "igual" : "MUDOU");
+                }
+            }
+            if (const char* kw = std::getenv("ZWHEEL_LLE_KEY_WIDGET")) {
+                // ZWHEEL_LLE_KEY_WIDGET=0xOBJ[,0xOBJ..]: entrega EVT_KEY (0x100) com AVK setas/SELECT ao HandleEvent
+                // de widget (widgets.mod 0x1133EB14) de cada objeto e mostra rc e se o framebuffer mudou.
+                auto fbh = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                std::string ks(kw);
+                size_t pp = 0;
+                while (pp < ks.size()) {
+                    size_t e2 = ks.find(',', pp);
+                    if (e2 == std::string::npos) e2 = ks.size();
+                    const u32 obj = static_cast<u32>(std::strtoul(ks.substr(pp, e2 - pp).c_str(), nullptr, 0));
+                    pp = e2 + 1;
+                    for (u32 k : {0xE031u, 0xE032u, 0xE033u, 0xE034u, 0xE035u, 0xE064u}) {
+                        const uint64_t h0 = fbh();
+                        const int before = h.draws;
+                        const u32 rc = call_guest(&h, 0x1133eb15u, obj, 0x100u, k, 0);
+                        pump();
+                        std::printf("    [key-widget] obj=0x%08x AVK 0x%04x rc=%d draws+%d fb %s\n", obj, k, static_cast<int>(rc), h.draws - before, fbh() == h0 ? "igual" : "MUDOU");
+                    }
                 }
             }
             if (std::getenv("ZWHEEL_LLE_KEY_APPLET")) {
