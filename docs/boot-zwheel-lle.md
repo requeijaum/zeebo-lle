@@ -495,7 +495,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Resultado visual (`ZWHEEL_LLE_DUMP_UPDATE=10:/caminho/q.ppm`), conferido por um modelo de visão: fundo branco, "Bem-Vindo ao zeebo!", o botão redondo com a bandeira do Brasil, a frase "Conecte-se a um mundo de jogos, internet e conteúdos educacionais." e três botões (`jogue`, `navegue`, `aprenda`). É a tela de boas-vindas da Z-Wheel, desenhada pelo caminho de código real do firmware (repintura do contêiner raiz → `IImage` → framebuffer). A captura não entra no repositório (arte proprietária).
 - `PASS: draws=1486 timers=169 textos=2 eventos=61`.
 
-## 59. Próximos passos naturais
+## 59. Texto rasterizado e a tela do Z-Pad sobre a boas-vindas
+
+- `tools/cpp/font8x12.h` é uma fonte bitmap provisória 8x12 (Latin-1, 32..255) gerada com a fonte padrão do Pillow (licença HPND); só serve para o `DrawText` do harness e não é a fonte do dispositivo (a do dispositivo vem do btfe/TrueType, que ainda não é rasterizado). O avanço é 8 px por caractere, igual ao `MeasureText` placeholder.
+- `IDisplay` raw slot 10 é `SetColor(this, tipo, RGBVAL)` (tipo 1 = texto); o harness guarda a cor do texto (padrão preto) e o `DrawText` a usa, com recorte do `SetClipRect`. O bloco branco anterior foi substituído pelos glifos.
+- `Update` 285 (`FAKE_MIF=1`): sobre o GIF de boas-vindas aparece a tela de instruções do Z-Pad, com o título `Z-Pad` em texto legível; ainda há o retângulo vermelho fino (borda do widget de imagem vazia) e o texto longo de instruções continua ausente (extent do widget vazio, seção 54). `PASS: draws=1556 timers=192 textos=2 eventos=57`.
+
+## 60. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

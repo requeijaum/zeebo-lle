@@ -41,6 +41,7 @@
 //     ROM não é viável).
 
 #include <unicorn/unicorn.h>
+#include "font8x12.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -242,6 +243,7 @@ struct Harness {
     std::vector<u16> fb = std::vector<u16>(static_cast<size_t>(kFbW) * kFbH, 0);
     bool  clip_active = false;
     int   clip_x0 = 0, clip_y0 = 0, clip_x1 = kFbW, clip_y1 = kFbH;
+    u32   text_rgb = 0x000000ffu;   // RGBVAL do texto (IDisplay::SetColor, tipo 1); padrao preto
     int   frames = 0;
     int   pixels_written = 0;
 
@@ -498,6 +500,23 @@ static bool gif_decode_first(const std::vector<u8>& g, int& W, int& H, std::vect
         }
     }
     return false;
+}
+
+static void fb_text(Harness* h, int x, int y, const std::vector<u16>& chars, u32 rgbval) {
+    const u16 c565 = static_cast<u16>((((rgbval >> 24) & 0xffu) >> 3 << 11) | (((rgbval >> 16) & 0xffu) >> 2 << 5) | (((rgbval >> 8) & 0xffu) >> 3));
+    int cx = x;
+    for (u16 ch : chars) {
+        const unsigned g = (ch >= 32 && ch < 256) ? ch - 32u : '?' - 32u;
+        for (int row = 0; row < 12; ++row)
+            for (int col = 0; col < 8; ++col) {
+                if (!(kFont8x12[g][row] & (0x80 >> col))) continue;
+                const int px = cx + col, py = y + row;
+                if (px < h->clip_x0 || py < h->clip_y0 || px >= h->clip_x1 || py >= h->clip_y1) continue;
+                if (px < 0 || py < 0 || px >= Harness::kFbW || py >= Harness::kFbH) continue;
+                h->fb[static_cast<size_t>(py) * Harness::kFbW + px] = c565;
+            }
+        cx += 8;
+    }
 }
 
 static void fb_fill(Harness* h, int x, int y, int w, int cy, u16 color) {
@@ -1544,6 +1563,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 break;
             }
             if (slot == 21) { poke(r1, IDISP_OBJ); out = 0; break; }   // Clone
+            if (raw_slot == 10 && r1 == 1u && !std::getenv("ZWHEEL_LLE_DISPLAY_NOSHIFT")) {
+                // SetColor(this, CLR_USER_TEXT=1, RGBVAL): cor do texto; devolve a anterior.
+                const u32 prev = h->text_rgb;
+                h->text_rgb = r2;
+                out = prev;
+                break;
+            }
             if (slot == 5) {   // DrawText(this, font=r1, AECHAR* txt=r2, nChars=r3, x=[sp], y=[sp+4], ...)
                 u32 sw[4] = {0, 0, 0, 0};
                 uc_mem_read(uc, sp, sw, 16);
@@ -1554,7 +1580,16 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (!d.text.empty()) h->text_drawn.push_back(d.text);
                 const int tx = static_cast<int>(sw[0]);
                 const int ty = static_cast<int>(sw[1]);
-                fb_fill(h, tx, ty, static_cast<int>(d.text.size()) * 7 + 1, 10, 0xFFFF);
+                {
+                    std::vector<u16> chs;
+                    const int nch = static_cast<int>(r3 & 0xffffu);
+                    for (int k = 0; k < nch && k < 1024; ++k) {
+                        u16 c = 0;
+                        if (uc_mem_read(uc, r2 + 2u * static_cast<u32>(k), &c, 2) != UC_ERR_OK || c == 0) break;
+                        chs.push_back(c);
+                    }
+                    fb_text(h, tx, ty, chs, h->text_rgb);
+                }
                 if (g_verbose && h->draws_log.size() < 400) {
                     std::printf("    [DrawText] (update #%d) x=%d y=%d n=%u '%s'\n", h->frames, tx, ty,
                                 r3 & 0xffffu, d.text.c_str());
