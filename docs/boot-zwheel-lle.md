@@ -475,7 +475,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com `ZWHEEL_LLE_IMG_INFO_SIZE=16x16` ou `600x300` (e `FAKE_MIF=1`) o boot termina sem `[FAULT]`, sem erro de depuração novo e sem classe em stub além de `0x0106C411`, mas com `eventos=19`, `timers=240` e **nenhum texto** (`textos=0`), contra `eventos=61`/`textos=2` com tamanho 0x0. Ou seja, quando o widget de imagem acredita ter uma imagem com tamanho, o título segue outro caminho e não chega à tela de instruções do Z-Pad.
 - Não há como escolher o tamanho certo sem o formato de `widgets.mif` e sem o decodificador de imagens; por isso o padrão fica em 0x0 (documentado como suposição) e o caso não-nulo fica como pergunta aberta: qual chamada ao `IImage` (`Start`/`Draw`/`SetParm`, slots 4..12) o widget faz depois de ler o tamanho, e o que o título espera como resposta.
 
-## 56. Próximos passos naturais
+## 56. Por que o tamanho não nulo muda o fluxo: a animação de abertura nunca termina
+
+- Com `ZWHEEL_LLE_IMG_INFO_SIZE=16x16` o `INFO:anim-form` fica em `estado=2` (tocando) com `quadro=16` e o timer `0x160014ac` (300 ms) se repete 131 vezes até o fim da bancada; com tamanho 0x0 o estado vai para 3 ("terminou ou falhou", `quadro=-1`) depois de 3 disparos e o título segue para a tela de instruções. O `16` do quadro é o valor devolvido por `GetInfo` (o título lê a informação do GIF de abertura pelo mesmo wrapper de widgets): ele passa a acreditar que há uma imagem animada e espera que o decodificador avance os quadros.
+- Ou seja, o caminho padrão (0x0) é o caminho de **falha silenciosa** da animação: o boot só prossegue porque o harness não entrega imagem. Para um caminho real de sucesso o harness precisa (a) fornecer o GIF `opening_low.gif` com `AEEImageInfo` verdadeiro (largura, altura, nº de quadros, animado) e (b) chamar o callback registrado em `IImage::Notify` (slot 10, `0x1603D484`) a cada quadro, no tempo do GIF, e uma última vez ao terminar. Sem esse decodificador/temporizador a animação de sucesso não pode ser exercitada.
+- Pendente: ler o cabeçalho do GIF no VFS (dimensões, nº de quadros e atrasos por bloco de controle gráfico), fixar o formato de `AEEImageInfo` usado pelo wrapper (campo de quadros, `cxFrame`) e implementar `Notify` por quadro; só então comparar o fluxo com o caminho de falha.
+
+## 57. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
