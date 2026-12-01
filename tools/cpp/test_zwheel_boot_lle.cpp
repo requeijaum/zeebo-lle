@@ -946,6 +946,9 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         static int nk = 0;
         if (nk++ < 60) std::printf("    [widget-he] this=0x%08x evt=0x%04x wp=0x%04x lr=0x%08x\n", r0, r1, r2, lr);
     }
+    if (pc == 0x16086534u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_HID")) {
+        std::printf("    [hid-ctor] shell=0x%08x out=0x%08x lr=0x%08x\n", r0, r1, lr);
+    }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
     }
@@ -3045,6 +3048,10 @@ int main() {
                 if (h.p_applet) {
                     h.rdwatch_lo = h.p_applet + 0x2060u + 0xa0u;
                     h.rdwatch_hi = h.p_applet + 0x2060u + 0xd0u;
+                    if (std::getenv("ZWHEEL_LLE_RDWATCH_HID")) {   // leituras do ponteiro do IHID (pApplet+0x357C)
+                        h.rdwatch_lo = h.p_applet + (std::getenv("ZWHEEL_LLE_RDWATCH_HID")[0] == '2' ? 0x3580u : 0x357cu);
+                        h.rdwatch_hi = h.rdwatch_lo + 4u;
+                    }
                 } else {
                     h.rdwatch_lo = held_form + 0xb8u;
                     h.rdwatch_hi = held_form + 0xc8u;
@@ -3104,7 +3111,7 @@ int main() {
                 // Mesma varredura entregue ao applet (HandleEvent do tectoy): EVT_KEY, EVT_KEY_PRESS e EVT_KEY_RELEASE.
                 auto fbhash2 = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
                 for (u32 ev : {0x100u, 0x101u, 0x102u})
-                    for (u32 k = 0xE000u; k < 0xE020u; ++k) {
+                    for (u32 k = 0xE000u; k < 0xE070u; ++k) {
                         const uint64_t h0 = fbhash2();
                         const int before = h.draws;
                         const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, ev, k, 0);

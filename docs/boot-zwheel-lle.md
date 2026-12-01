@@ -596,7 +596,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O harness agora serve `0x0106C411` com um objeto `IHID` próprio (`IHID_OBJ=0x2f007000`, família 16, `ZWHEEL_LLE_NO_HID=1` volta ao estado anterior): slots 0/1 como refcount e o resto devolve SUCCESS; `ZWHEEL_LLE_TRACE_HID=1` imprime `[IHID] slot N`.
 - Efeito: a mensagem `Unable to create USB HID interface` some e `PASS draws=1574 timers=197 textos=24 eventos=57` não muda. **Nenhum método do `IHID` é chamado durante o boot nem durante a bateria de eventos**: o applet só guarda o ponteiro. A enumeração e a leitura do controle devem ser disparadas por algo que o harness ainda não faz (evento/ callback de HID ou um timer de polling). Próximo passo: achar no `tectoy` quem usa `[estrutura+4]` e qual evento/timer o aciona.
 
-## 74. Próximos passos naturais
+## 74. Teclas: os códigos certos e quem responde
+
+- O construtor do `IHID` roda em `0x1606C9CC` (`blne 0x16086534`, `r0 = [pApplet+0x20]`) com a estrutura de saída em `pApplet+0x3578`: `+0` shell, `+4` objeto `IHID` (`0x357C`), `+8` segunda classe (`0x3580`, o objeto para o qual o applet despacha eventos, lido em `0x1607174C`). Com `ZWHEEL_LLE_RDWATCH_HID=1` (vigia leitura de `0x357C`; `=2` vigia `0x3580` como controle de sanidade) o `IHID` **nunca é lido** no boot: o applet o cria e não o usa. O `zeebx-emu` documenta o mesmo: no aparelho a tecla chega ao applet como `EVT_KEY`, não pelo `IHID`.
+- Códigos AVK certos (`AEEVCodes.h`, conforme a documentação de referência): `0xE030` CLR, `0xE031`/`0xE032` cima/baixo, `0xE033`/`0xE034` esquerda/direita, `0xE035` SELECT, `0xE064` confirmar do controle. A varredura anterior só cobria `0xE000..0xE01F`; com `0xE000..0xE06F` (`ZWHEEL_LLE_KEY_APPLET=1`) o applet responde **`rc=1` (tratado)** a `0xE030`, `0xE04A`, `0xE063` e `0xE065`; cima/baixo/esquerda/direita/SELECT/`0xE064` voltam `rc=0` (não tratados) e nenhum causa `draws` novos nem muda o framebuffer.
+- Leitura: o applet só consome CLR/atalhos; as setas e o SELECT deveriam ser consumidos pelos tratadores de tecla registrados pela tela do Z-Pad (a referência descreve uma fila de tratadores "do mais novo para o mais velho", incluindo um que responde "tratei" a qualquer tecla), e esses tratadores ainda não existem no boot do harness (ver o `INFO:oem-init`: a cadeia OEM do applet não terminou). Próximo passo: descobrir onde o applet registra tratadores de tecla (a lista lida em `0x1607174C`) e por que está vazia.
+
+## 75. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
