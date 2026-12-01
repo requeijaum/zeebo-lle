@@ -463,7 +463,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Origem de `0x2F00` e de quem passa esse `AEESize` a `SetExtent` (chamador em `0x1134B097`) ainda não foi lida; o próximo passo é decodificar o cálculo de preferência de tamanho do contêiner (`GetPreferredExtent`) e ver se `0x2F00` é uma constante do módulo ou vem de um valor de configuração (tema/`widgets.mif`).
 - Rastreadores: `ZWHEEL_LLE_TRACE_STYLE=1` agora também imprime `[extent-in]` (extent de entrada da rotina de borda) e `[size-write]` (código e registradores no `SetExtent`).
 
-## 54. Próximos passos naturais
+## 54. A causa do `0x06A0 x 0x2F00`: `IImage::GetInfo` sem preencher a estrutura
+
+- O cálculo de tamanho preferido do widget (`0x1134ABB8`) chama `[widget+0x5C]->vtbl[4](obj, &sp+4)` e lê `cy` em `sp+6` e uma largura em `sp+0xC`. O objeto era o `IImage` do harness (`0x2F003F00`, `fn = 0x2F010E10`): o slot 4 (`GetInfo(this, AEEImageInfo*)`) não escrevia nada, então o widget lia lixo de pilha — `0x06A0`/`0x2F00` são pedaços de endereços do harness deixados por chamadas anteriores. A seção 53 estava certa em que `SetExtent` grava dois inteiros, e a seção 52 estava parcialmente certa sobre o vazamento do harness (não era ponteiro de objeto, era resíduo de pilha).
+- Correção: o slot 4 do `IImage`, quando chamado do módulo de widgets (`lr` em `0x113xxxxx`), preenche a estrutura com zeros (12 bytes: o chamador só reserva `sp+4..sp+0xF`; com 16 bytes a gravação apagava o `r4` salvo e o boot mudava de fluxo, `eventos=27`). `ZWHEEL_LLE_IMG_INFO_SIZE=WxH` testa outro tamanho e `ZWHEEL_LLE_NO_IMG_INFO=1` volta ao comportamento antigo. Chamadas do título (GIF de abertura) continuam sem preencher. Tamanho 0x0 é suposição: sem decodificador não há dimensões reais.
+- Resultado (`FAKE_MIF=1`): sem retângulos gigantes; o `Update` #283 mostra só fundo cinza (306840 px) e o título `Z-Pad` (360 px, bloco de 36x10); `PASS` com `draws=1504 eventos=57`. O texto longo (432 caracteres) deixou de aparecer porque o widget agora tem extent vazio.
+- `ZWHEEL_LLE_TRACE_STYLE=1` imprime também `[pref-h]` e `[pref-call]` (objeto e função chamados no cálculo de tamanho).
+
+## 55. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

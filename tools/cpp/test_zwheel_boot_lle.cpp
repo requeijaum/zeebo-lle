@@ -590,6 +590,22 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         for (int r = UC_ARM_REG_R0; r <= UC_ARM_REG_R7; ++r) { u32 v = 0; uc_reg_read(uc, r, &v); std::printf(" %08x", v); }
         std::printf("\n");
     }
+    if (pc == 0x1134AC14u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 r1v = 0, r4v = 0, spv = 0, ov = 0, m2c = 0, sp6 = 0, cur = 0;
+        uc_reg_read(uc, UC_ARM_REG_R1, &r1v);
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        uc_mem_read(uc, r1v + 0x1cu, &ov, 4);
+        uc_mem_read(uc, r1v + 0x2cu, &m2c, 4);
+        uc_mem_read(uc, spv + 6u, &sp6, 2);
+        uc_mem_read(uc, r4v + 4u, &cur, 4);
+        std::printf("    [pref-h] base=0x%08x override[+0x1c]=0x%x [+0x2c]=0x%x sp+6=0x%x cur_out_h=0x%x\n", r1v, ov, m2c, sp6 & 0xffffu, cur);
+    }
+    if (pc == 0x1134ABD0u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 r2v = 0;
+        uc_reg_read(uc, UC_ARM_REG_R2, &r2v);
+        std::printf("    [pref-call] obj=0x%08x fn=0x%08x out=0x%08x lr=0x%08x\n", r0, r2v, r1, lr);
+    }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
     }
@@ -1651,6 +1667,21 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (g_verbose) std::printf("    [IImage] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
                                        static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
             if (slot <= 1) { out = 1; break; }
+            if (slot == 4 && r1 >= 0x10000000u && lr >= 0x11300000u && lr < 0x11400000u &&
+                !std::getenv("ZWHEEL_LLE_NO_IMG_INFO")) {   // so o chamador no modulo de widgets
+                // GetInfo(this, AEEImageInfo* pi): o widget de imagem le o tamanho preferido daqui.
+                // Sem decodificador o stub devolve tamanho 0 x 0 (antes deixava lixo de pilha, que
+                // virava 0x06A0 x 0x2F00 no SetExtent). So vale para chamadas vindas do modulo de widgets:
+                // o titulo (GIF de abertura) muda de fluxo se receber 0 x 0. ZWHEEL_LLE_NO_IMG_INFO=1 desliga.
+                u16 info[6] = {0, 0, 0, 0, 0, 0};   // 12 bytes: o chamador so reserva sp+4..sp+0xF
+                if (const char* isz = std::getenv("ZWHEEL_LLE_IMG_INFO_SIZE")) {   // "WxH" (experimento)
+                    unsigned iw = 0, ih = 0;
+                    if (std::sscanf(isz, "%ux%u", &iw, &ih) == 2) { info[0] = static_cast<u16>(iw); info[1] = static_cast<u16>(ih); }
+                }
+                uc_mem_write(uc, r1, info, sizeof(info));
+                out = 0;
+                break;
+            }
             if (slot == 10) {   // Notify(this, pfn=r1, pUser=r2): conclusao do decode
                 h->img_pfn = r1;
                 h->img_user = r2;
