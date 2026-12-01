@@ -248,6 +248,8 @@ struct Harness {
     u32 rdwatch_lo = 0, rdwatch_hi = 0;   // leituras do descritor de superficie
     int rdwatch_hits = 0;
     std::map<int, u32> disp_slots;        // IDisplay: slot -> chamadas
+    std::map<int, u32> bmp_slots;         // IBitmap: slot -> chamadas
+    std::map<int, u32> font_slots;        // IFont: slot -> chamadas
     std::map<int, u32> shell_slots;       // IShell: slot -> chamadas
     int watch_limit = 40;
     int active_writes = 0;
@@ -708,6 +710,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     const int fam  = static_cast<int>(idx / kStride);
     const u32 slot = idx % kStride;
     if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(slot)];
+    if (fam == F_IBITMAP) ++h->bmp_slots[static_cast<int>(slot)];
+    if (fam == F_IFONT) ++h->font_slots[static_cast<int>(slot)];
     if (fam == F_ISHELL)   ++h->shell_slots[static_cast<int>(slot)];
     if (fam == F_ISHELL && (slot == 21) && h->shell_slot_log < 400) {
         ++h->shell_slot_log;
@@ -1335,7 +1339,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             // IMedia de audio (sounds_*.wav): o caminho de som usa DSP/codec, fora do
             // escopo; todo metodo devolve SUCCESS e QueryInterface devolve o proprio objeto.
             if (slot <= 1) { out = 1; break; }
-            if (slot == 2 || slot == 3) poke(r2, IMED_OBJ);   // QI / CreateMedia(pmd, &pm)
+            if (slot == 2 || slot == 3 || slot == 12) poke(r2, IMED_OBJ);   // QI / CreateMedia(pmd, &pm) / slot 12 (iid, &obj) do callback do GIF
             out = 0;
             break;
         }
@@ -1591,6 +1595,27 @@ static void hook_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, i
 // Loga escritas na faixa vigiada (o objeto do form) com PC e offset.
 static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t value, void* ud) {
     auto* h = static_cast<Harness*>(ud);
+    // ZWHEEL_LLE_WATCH=0xADDR[:len]: loga as primeiras escritas na faixa com PC/LR/valor.
+    {
+        static const char* wv = std::getenv("ZWHEEL_LLE_WATCH");
+        static u32 wlo = 0, whi = 0;
+        static bool wparsed = false;
+        if (wv && !wparsed) {
+            wparsed = true;
+            char* e = nullptr;
+            wlo = static_cast<u32>(std::strtoul(wv, &e, 0));
+            whi = wlo + (e && *e == ':' ? static_cast<u32>(std::strtoul(e + 1, nullptr, 0)) : 4u);
+        }
+        static int wn = 0;
+        if (wv && addr >= wlo && addr < whi && wn < 40) {
+            ++wn;
+            u32 pcv = 0, lrv = 0;
+            uc_reg_read(uc, UC_ARM_REG_PC, &pcv);
+            uc_reg_read(uc, UC_ARM_REG_LR, &lrv);
+            std::printf("    [watch] 0x%08llx size=%d val=0x%llx pc=0x%08x lr=0x%08x depth=%d\n",
+                        static_cast<unsigned long long>(addr), size, static_cast<unsigned long long>(value), pcv, lrv, g_depth);
+        }
+    }
     // Quem escreve no canvas? (ZWHEEL_LLE_CANVAS_WRITERS=1): primeiras escritas com PC/LR.
     if (addr >= CANVAS && addr < CANVAS + CANVAS_SIZE && h->cw_n < 12 && std::getenv("ZWHEEL_LLE_CANVAS_WRITERS")) {
         ++h->cw_n;
@@ -2481,6 +2506,7 @@ int main() {
                     const auto cb = h.resume_q.front();
                     h.resume_q.erase(h.resume_q.begin());
                     const size_t nt1 = h.timers.size();
+                    if (g_verbose) std::printf("    [resume-cb] #%zu fn=0x%08x user=0x%08x\n", resumed, cb.first, cb.second);
                     call_guest(&h, cb.first, cb.second, 0, 0, 0);
                     ++resumed;
                     absorb(now, nt1);
@@ -2523,7 +2549,7 @@ int main() {
                 uc_mem_read(uc, h.img_user + 0x2c, &st, 1);
                 uc_mem_read(uc, h.img_user + 0x30, &cnt, 4);
                 uc_mem_read(uc, h.img_user + 0x24, &fr, 4);
-                std::printf("INFO:anim-form — estado=%u (0 carregando, 1 carregado, 2 tocando, 3 falha) tentativas=%u quadro=%d\n",
+                std::printf("INFO:anim-form — estado=%u (0 carregando, 1 carregado, 2 tocando, 3 terminou ou falhou) tentativas=%u quadro=%d\n",
                             st, cnt, static_cast<int>(fr));
             }
             std::printf("INFO:vtime — %zu disparo(s) em %llu ms virtuais, %zu timer(s) pendente(s), +%d desenho(s)\n",
@@ -2733,6 +2759,13 @@ int main() {
                     s1 += b;
                 }
                 std::printf("INFO:display-slots — chamadas ao IDisplay por slot:%s\n", s1.c_str());
+            }
+            for (const auto& [nome, mp] : {std::pair<const char*, const std::map<int, u32>*>{"IBitmap", &h.bmp_slots},
+                                           std::pair<const char*, const std::map<int, u32>*>{"IFont", &h.font_slots}}) {
+                if (mp->empty()) continue;
+                std::string sx;
+                for (const auto& [sl, n2] : *mp) sx += " " + std::to_string(sl) + ":" + std::to_string(n2);
+                std::printf("INFO:%s-slots — chamadas por slot:%s\n", nome, sx.c_str());
             }
             std::printf("INFO:mcp-dispatch — applet chamou %d metodo(s) da vtable do ZEEBOMCP "
                         "(%zu slot(s) de codigo mapeados)\n", h.mcp_vt_hits, h.mcp_vt_fns.size());

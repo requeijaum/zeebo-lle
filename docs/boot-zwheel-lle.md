@@ -312,7 +312,15 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Com `ZWHEEL_LLE_NULL_FONT=1` (objeto nulo) o fabricante devolve sucesso, então ele não é mais o bloqueio; mas o caminho de pintura continua sem chamar `IDisplay` (`0:4 1:3 16:1 18:3 19:3`), e o canvas continua com 0 pixels.
 - Fica em aberto: qual evento ou chamada faz o RootForm repintar. Os 380 disparos de timer e os 400 métodos do form (esse número é o teto da medição `[form-vt]`, não do boot) não levam a `DrawText`/`FillRect`/`Update`.
 
-## 33. Próximos passos naturais
+## 33. A animação de abertura "termina" e o texto só é medido, nunca desenhado
+
+- `ZWHEEL_LLE_WATCH=0xADDR[:len]` loga as primeiras escritas numa faixa com PC/LR; aplicado ao estado do formulário da animação (`user+0x2c`) mostra a sequência `0 → 1 → 2 → 3`: carregando, carregado (notify do `IImage`), tocando e **terminou**. O estado 3 é o fim normal (`tectoy+0x16A8`, quando o quadro atual passa do total devolvido pelo `IMedia`, que o harness deixa em 0), não necessariamente uma falha como o rótulo antigo dizia (rótulo corrigido).
+- No estado 3 o título agenda por `ISHELL_Resume` o callback `0x16001750`, que aciona o RootForm slot 6 e dali a criação das telas seguintes (`CreateInstance` de `0x01028E47`, `0x01028E3F`, `0x01028E2A`, `0x0103BD08`, ICM…). `INFO:resume` mostra 2 callbacks na fase de tempo virtual.
+- Contadores novos: `INFO:IBitmap-slots` (`1:2 2:1 13:1`, nenhuma escrita de pixel) e `INFO:IFont-slots` (`0:21 1:32 2:48 4:900 5:66`): o layout mede texto 900 vezes (`MeasureText`) e consulta métricas 66 vezes, mas ninguém desenha. `IDisplay` segue em `0:4 1:3 16:1 18:3 19:3`.
+- Antes de a tela seguinte ser montada o título tenta `SendEvent` do evento privado `0x7B0A` com `wParam=2` ao CLSID do próprio applet (`0x01070798`) e registra `SendEvent to get Tectoy Font failed`; o harness responde 0. O que deveria responder (e devolver o objeto de fonte do título) ainda não está identificado.
+- `IMedia` do harness passa a escrever o ponteiro de saída também no slot 12 (consulta de interface do callback do GIF).
+
+## 34. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
