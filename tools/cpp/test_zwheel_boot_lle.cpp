@@ -940,6 +940,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         std::printf("    [scroll-clip] r4=0x%08x [r4..]=%08x %08x %08x %08x r5=%d r6=%d sp: %08x %08x %08x %08x %08x %08x %08x %08x\n", r4v, q[0], q[1], q[2], q[3],
                     static_cast<int>(r5v), static_cast<int>(r6v), sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6], sv[7]);
     }
+    if (pc == 0x1133EB14u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_KEYS")) {
+        static int nk = 0;
+        if (nk++ < 60) std::printf("    [widget-he] this=0x%08x evt=0x%04x wp=0x%04x lr=0x%08x\n", r0, r1, r2, lr);
+    }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);
     }
@@ -3082,6 +3086,19 @@ int main() {
                     pump();
                     std::printf("    [key-root] AVK 0x%04x rc=%u draws+%d fb %s\n", k, rc, h.draws - before, fbhash() == h0 ? "igual" : "MUDOU");
                 }
+            }
+            if (std::getenv("ZWHEEL_LLE_KEY_APPLET")) {
+                // Mesma varredura entregue ao applet (HandleEvent do tectoy): EVT_KEY, EVT_KEY_PRESS e EVT_KEY_RELEASE.
+                auto fbhash2 = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                for (u32 ev : {0x100u, 0x101u, 0x102u})
+                    for (u32 k = 0xE000u; k < 0xE020u; ++k) {
+                        const uint64_t h0 = fbhash2();
+                        const int before = h.draws;
+                        const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, ev, k, 0);
+                        pump();
+                        if (rc || h.draws != before || fbhash2() != h0)
+                            std::printf("    [key-applet] evt=0x%x AVK 0x%04x rc=%u draws+%d fb %s\n", ev, k, rc, h.draws - before, fbhash2() == h0 ? "igual" : "MUDOU");
+                    }
             }
             for (const auto& e : battery) {
                 const int before = h.draws;

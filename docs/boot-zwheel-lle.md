@@ -584,7 +584,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Experimento novo, `ZWHEEL_LLE_KEY_ROOT=1`: entrega `EVT_KEY` (0x100) com `wParam` de `0xE000` a `0xE01F` ao `HandleEvent` (slot 3, `0x104269DF`) do RootForm (`0x30040CC8`, vtable `0x30040D9C`) e compara o framebuffer. Resultado: `rc = -2` em todos os valores, nenhum `draws` novo depois dos três primeiros (que são repinturas do `pump`) e framebuffer **igual** em todos. Entregues direto ao applet (`ZWHEEL_LLE_EXTRA_EVENTS="256:wp"`, mesma faixa) também não mudam nada.
 - Leitura: o `RootForm` devolve "não tratado" porque o foco/seleção está no formulário do Z-Pad (`0x301AE128`, filho `+0x1C` = `0x301AE144`) e nos widgets abaixo dele; as teclas precisam ser entregues ao widget com foco (ou o contêiner de foco precisa existir). O próximo passo é rastrear quem chama `HandleEvent` nos widgets (o de `widgets.mod` em `0x1133EB14`, que trata `0x100/0x104/0x110/0x112`) e descobrir o objeto de foco.
 
-## 72. Próximos passos naturais
+## 72. Por que nenhuma tecla funciona: o applet lê o controle por IHID, não por AVK
+
+- Novos experimentos: `ZWHEEL_LLE_KEY_APPLET=1` entrega `EVT_KEY`/`EVT_KEY_PRESS`/`EVT_KEY_RELEASE` (0x100/0x101/0x102) com AVK `0xE000..0xE01F` ao `HandleEvent` do applet e compara o framebuffer: `rc = 0` e framebuffer **igual** em todos (os `draws+410/205` dos três primeiros são repinturas do `pump`). `ZWHEEL_LLE_TRACE_KEYS=1` imprime `[widget-he]` (entrada do `HandleEvent` de widget `0x1133EB14`): só chegam eventos `0x0801` (mudança de propriedade entre widgets, `wParam` 0x100..0x315), nenhum evento de tecla.
+- Causa provável (a confirmar): o log do boot traz `[DBG] Unable to create USB HID interface` (`lr=0x160865A4`, em `tectoy`), isto é, o applet tenta criar a classe `AEECLSID_HID` (`0x0106C411`, ausente da NAND: pertence à moviNAND, ver `plano_zwheel_lle.md`) e, sem ela, não enumera o controle. A documentação do `zeebx-emu` descreve a mesma camada: o controle do console é lido por `IHID`/`IHIDDevice` (18 botões e 4 eixos por UID, eixos de 0 a 255 com repouso em 128, setas como botões `DPad_*`), a enumeração acontece durante o `EVT_APP_START`, e as teclas AVK só existem como atalho de teste.
+- Consequência para o harness: para a Z-Wheel reagir a setas e botões é preciso servir `0x0106C411` (hoje o stub devolve falha) com um `IHID` mínimo (enumerar um dispositivo, `GetAxesInfo`/`GetButtonInfo`, leitura de estado), e depois entregar o evento de HID que o applet espera. Isso é o próximo passo de entrada; ainda não foi implementado.
+
+## 73. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
