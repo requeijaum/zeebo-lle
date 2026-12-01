@@ -42,6 +42,10 @@
 
 #include <unicorn/unicorn.h>
 #include "font8x12.h"
+#ifdef ZEEBO_HAVE_FREETYPE
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -540,8 +544,54 @@ static bool brf_png_dims(const Harness* h, const std::string& raw, u32 rid, int&
     return false;
 }
 
+#ifdef ZEEBO_HAVE_FREETYPE
+// Texto com a fonte real do pacote (tectoy.ttf do VFS, Helvetica LT): as larguras de linha do widget de
+// texto vem do motor TrueType do btfe, entao o harness usa FreeType com o mesmo corpo (21 px medido pelas
+// quebras de linha: ver docs, secao 69). ZWHEEL_LLE_FONT_PX muda o corpo; ZWHEEL_LLE_BITMAP_FONT=1 usa a
+// fonte bitmap provisoria.
+struct FtState { FT_Library lib = nullptr; FT_Face face = nullptr; bool tried = false, ok = false; int px = 21; };
+static FtState g_ft;
+static bool ft_ready(const Harness* h) {
+    if (g_ft.tried) return g_ft.ok;
+    g_ft.tried = true;
+    if (std::getenv("ZWHEEL_LLE_BITMAP_FONT")) return false;
+    const auto it = h->vfs.find("fs:/mod/274755/tectoy.ttf");
+    if (it == h->vfs.end() || FT_Init_FreeType(&g_ft.lib) != 0) return false;
+    if (FT_New_Memory_Face(g_ft.lib, it->second.data(), static_cast<FT_Long>(it->second.size()), 0, &g_ft.face) != 0) return false;
+    if (const char* e = std::getenv("ZWHEEL_LLE_FONT_PX")) g_ft.px = std::max(6, std::atoi(e));
+    FT_Set_Pixel_Sizes(g_ft.face, 0, static_cast<FT_UInt>(g_ft.px));
+    g_ft.ok = true;
+    return true;
+}
+#endif
+
 static void fb_text(Harness* h, int x, int y, const std::vector<u16>& chars, u32 rgbval) {
     const u16 c565 = static_cast<u16>((((rgbval >> 24) & 0xffu) >> 3 << 11) | (((rgbval >> 16) & 0xffu) >> 2 << 5) | (((rgbval >> 8) & 0xffu) >> 3));
+#ifdef ZEEBO_HAVE_FREETYPE
+    if (ft_ready(h)) {
+        const int base = y + static_cast<int>(g_ft.face->size->metrics.ascender >> 6);
+        int pen = x;
+        const int cr = (rgbval >> 24) & 0xff, cg = (rgbval >> 16) & 0xff, cb = (rgbval >> 8) & 0xff;
+        for (u16 ch : chars) {
+            if (FT_Load_Char(g_ft.face, ch, FT_LOAD_RENDER) != 0) { pen += g_ft.px / 2; continue; }
+            const FT_GlyphSlot g = g_ft.face->glyph;
+            for (unsigned row = 0; row < g->bitmap.rows; ++row)
+                for (unsigned col = 0; col < g->bitmap.width; ++col) {
+                    const int a = g->bitmap.buffer[row * static_cast<unsigned>(g->bitmap.pitch) + col];
+                    if (!a) continue;
+                    const int px = pen + g->bitmap_left + static_cast<int>(col), py = base - g->bitmap_top + static_cast<int>(row);
+                    if (px < h->clip_x0 || py < h->clip_y0 || px >= h->clip_x1 || py >= h->clip_y1) continue;
+                    if (px < 0 || py < 0 || px >= Harness::kFbW || py >= Harness::kFbH) continue;
+                    u16& d = h->fb[static_cast<size_t>(py) * Harness::kFbW + px];
+                    const int dr = ((d >> 11) & 31) << 3, dg = ((d >> 5) & 63) << 2, db = (d & 31) << 3;
+                    const int r = (cr * a + dr * (255 - a)) / 255, gg = (cg * a + dg * (255 - a)) / 255, b = (cb * a + db * (255 - a)) / 255;
+                    d = static_cast<u16>(((r >> 3) << 11) | ((gg >> 2) << 5) | (b >> 3));
+                }
+            pen += static_cast<int>(g->advance.x >> 6);
+        }
+        return;
+    }
+#endif
     int cx = x;
     for (u16 ch : chars) {
         const unsigned g = (ch >= 32 && ch < 256) ? ch - 32u : '?' - 32u;
@@ -1742,7 +1792,21 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         if (uc_mem_read(uc, r2 + 2u * static_cast<u32>(k), &c, 2) != UC_ERR_OK || c == 0) break;
                         chs.push_back(c);
                     }
+                    // prcBackground ([sp+8]): o widget de texto recorta cada linha visual nesse retangulo
+                    // (desenha o paragrafo inteiro deslocado em x). Sem o recorte as linhas vizinhas aparecem.
+                    const int sx0 = h->clip_x0, sy0 = h->clip_y0, sx1 = h->clip_x1, sy1 = h->clip_y1;
+                    int16_t prc[4] = {0, 0, 0, 0};
+                    const bool has_prc = sw[2] >= 0x10000000u && uc_mem_read(uc, sw[2], prc, 8) == UC_ERR_OK && !std::getenv("ZWHEEL_LLE_NO_TEXT_RECT");
+                    if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE"))
+                        std::printf("    [DrawText-args] prc=0x%08x (%d,%d,%d,%d) flags=0x%08x\n", sw[2], prc[0], prc[1], prc[2], prc[3], sw[3]);
+                    if (has_prc) {
+                        h->clip_x0 = std::max(h->clip_x0, static_cast<int>(prc[0]));
+                        h->clip_y0 = std::max(h->clip_y0, static_cast<int>(prc[1]));
+                        h->clip_x1 = std::min(h->clip_x1, prc[0] + prc[2]);
+                        h->clip_y1 = std::min(h->clip_y1, prc[1] + prc[3]);
+                    }
                     fb_text(h, tx, ty, chs, h->text_rgb);
+                    h->clip_x0 = sx0; h->clip_y0 = sy0; h->clip_x1 = sx1; h->clip_y1 = sy1;
                 }
                 if (g_verbose && h->draws_log.size() < 400) {
                     std::printf("    [DrawText] (update #%d) x=%d y=%d n=%u '%s'\n", h->frames, tx, ty,

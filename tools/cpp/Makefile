@@ -1214,27 +1214,31 @@ test-zwheel-parsers-lle: test_zwheel_parsers_lle
 # (forms/widgets/isql/icontrols/imenu/framewidget/qcsans_ttf), carrega
 # tectoy.mod e roda PrefsDB_Init, IModule::CreateInstance(0x01070798) e
 # HandleEvent(EVT_APP_START). Exit 77 (SKIP) sem firmware/título.
+# FreeType e opcional (texto com tectoy.ttf no harness do boot da Z-Wheel)
+ZW_FT_CFLAGS := $(shell pkg-config --exists freetype2 2>/dev/null && echo -DZEEBO_HAVE_FREETYPE=1 $$(pkg-config --cflags freetype2))
+ZW_FT_LIBS := $(shell pkg-config --exists freetype2 2>/dev/null && pkg-config --libs freetype2)
+
 test_zwheel_boot_lle: test_zwheel_boot_lle.cpp
-	$(CXX) $(CXXFLAGS) -o $@ test_zwheel_boot_lle.cpp -lunicorn
+	$(CXX) $(CXXFLAGS) $(ZW_FT_CFLAGS) -o $@ test_zwheel_boot_lle.cpp -lunicorn $(ZW_FT_LIBS)
 
 test-zwheel-boot-lle: test_zwheel_boot_lle
 	@./test_zwheel_boot_lle; rc=$$?; \
 	if [ $$rc -eq 77 ]; then echo "test-zwheel-boot-lle: SKIP (exit 77, firmware/titulo ausentes)"; exit 0; fi; \
 	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
-	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn; \
+	$(CXX) $(CXXFLAGS) $(ZW_FT_CFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn $(ZW_FT_LIBS); \
 	out=$$(./test_zwheel_boot_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_boot_lle_mutant; \
 	if [ $$mrc -eq 77 ]; then echo "test-zwheel-boot-lle: SKIP mutante"; exit 0; fi; \
 	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante SWAP_HEAP_FILEMGR passou"; exit 1; fi; \
 	if ! printf '%s\n' "$$out" | grep -q 'RED:prefsdb'; then \
 	  echo "FAIL: mutante SWAP_HEAP_FILEMGR nao reprovou em prefsdb"; printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante SWAP_HEAP_FILEMGR fica vermelho em prefsdb"; \
-	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_SEEK_RETURNS_OFFSET=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn; \
+	$(CXX) $(CXXFLAGS) $(ZW_FT_CFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_SEEK_RETURNS_OFFSET=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn $(ZW_FT_LIBS); \
 	out=$$(./test_zwheel_boot_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_boot_lle_mutant; \
 	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante SEEK_RETURNS_OFFSET passou"; exit 1; fi; \
 	if ! printf '%s\n' "$$out" | grep -q 'RED:prefsdb'; then \
 	  echo "FAIL: mutante SEEK_RETURNS_OFFSET nao reprovou em prefsdb"; printf '%s\n' "$$out"; exit 1; fi; \
 	echo "OK: mutante SEEK_RETURNS_OFFSET fica vermelho em prefsdb"; \
-	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn; \
+	$(CXX) $(CXXFLAGS) $(ZW_FT_CFLAGS) -DZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION=1 -o test_zwheel_boot_lle_mutant test_zwheel_boot_lle.cpp -lunicorn $(ZW_FT_LIBS); \
 	out=$$(./test_zwheel_boot_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_boot_lle_mutant; \
 	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante NO_XIP_DELEGATION passou"; exit 1; fi; \
 	if ! printf '%s\n' "$$out" | grep -q 'RED:applet-create'; then \
