@@ -2856,8 +2856,11 @@ int main() {
             {
                 // tt_dlqueue.db e afins nao vem no pacote: o applet os cria na
                 // primeira execucao no aparelho (fila de download).
+                // widgets.mif: arquivo de sistema (EFS2) que nao esta em nenhum dump disponivel;
+                // a classe de widget 0x01028E26 o pede (ver docs secao 31).
                 const char* known_missing[] = {"theme.bar", "fontsize.map",
-                                               "tt_dlqueue.db", "tt_dlqueue.db-journal"};
+                                               "tt_dlqueue.db", "tt_dlqueue.db-journal",
+                                               "widgets.mif"};
                 std::string unexpected;
                 for (const auto& m : h.missed) {
                     const std::string lo = lower_slash(m);
