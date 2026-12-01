@@ -1081,7 +1081,16 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 uc_mem_read(uc, sp, wparam, 8);
                 h->events.push_back({r2, r3, wparam[0], wparam[1]});
                 if (r2 == 0x01070798u && h->p_applet && h->app_hevt) {
+                    const bool wt = r3 == 0x7b0a && wparam[0] == 2 && std::getenv("ZWHEEL_LLE_TRACE_7B0A") && !h->win_on;
+                    if (wt) { h->win_on = true; h->win_n = 0; h->win_prev = 0; }
                     out = call_guest(h, h->app_hevt, h->p_applet, r3, wparam[0], wparam[1]);
+                    if (wt) {
+                        h->win_on = false;
+                        std::printf("    [7b0a-trace] wp=2 rc=%u saltos:", out);
+                        for (u32 i = 0; i < h->win_n && i < 120; ++i)
+                            std::printf(" %x>%x", h->win_log[i].first, h->win_log[i].second);
+                        std::printf("\n");
+                    }
                     break;
                 }
                 out = 1;

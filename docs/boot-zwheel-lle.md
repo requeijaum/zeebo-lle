@@ -320,7 +320,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Antes de a tela seguinte ser montada o título tenta `SendEvent` do evento privado `0x7B0A` com `wParam=2` ao CLSID do próprio applet (`0x01070798`) e registra `SendEvent to get Tectoy Font failed`; o harness responde 0. O que deveria responder (e devolver o objeto de fonte do título) ainda não está identificado.
 - `IMedia` do harness passa a escrever o ponteiro de saída também no slot 12 (consulta de interface do callback do GIF).
 
-## 34. Próximos passos naturais
+## 34. Quem responde ao evento `0x7B0A` com `wParam=2`: a cadeia termina no typeface
+
+- `ZWHEEL_LLE_TRACE_7B0A=1` rastreia a entrega: `HandleEvent` do applet (`0x16000E1C`) → despachante `0x1606B310` → RootForm slot 3 (forms) → o `switch` do applet em `0x1606BD4C`, e o caso `wParam==2` em **`0x1606BEBC`**. Ele só trabalha se `dwParam != 0` e `[r5+0x4B8]` e `[r5+0x4BC]` (campos do applet) forem não nulos; senão cai em `0x1606B640` e devolve 0, que é o que o título loga como `SendEvent to get Tectoy Font failed`.
+- Esses campos são os objetos de fonte do título. Eles dependem do objeto de typeface que o applet pede em `tectoy+0x6CC80` (`CreateInstance(0x01035156)` gravado em `pApplet+0x34B8`) e que hoje cai no stub (`Error(3): Unable to create instance of TrueType TYPEFACE`).
+- A classe `0x01035156` não é do módulo `qcsans_ttf`: o `CreateInstance` dele só reconhece `0x0103FB4B`, `0x0103FB4C` e `0x0105A1F8` (lido dos literais de `0x10BEE650`), e o próprio módulo (`0x10BEE260`) e outro código de APPS (`0x10E0B4D8`) a **consomem**, pedindo-a ao shell. Não encontrei o construtor dela em nenhuma tabela de APPS nem no pacote.
+- Conclusão: o caminho de texto depende de uma classe de sistema (typeface TrueType) cuja implementação ainda não localizei. Sem ela não há objeto de fonte, o evento `0x7B0A/2` falha e nenhum texto é desenhado. A próxima etapa é achar essa implementação (provavelmente em APPS, registrada por um mecanismo diferente das três tabelas conhecidas) ou fornecer uma classe nativa mínima.
+
+## 35. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
