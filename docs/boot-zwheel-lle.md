@@ -399,7 +399,14 @@ Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora
 - Conclusão provisória: o desenho dos widgets não é um método da vtable do widget de texto; deve haver um desenhista externo (o contêiner/ canvas, ou a classe do modelo/decorador) que percorre a árvore e chama o `DrawText` da fonte. Esse percurso é o que precisa ser disparado.
 - `LCT_GetSystemMode` é lido 379 vezes (o byte global `[0x1016573F-relacionado]` vale 0) pelo `HandleEvent` do título; não é laço travado, e sim uma leitura por evento.
 
-## 45. Próximos passos naturais
+## 45. Canvas, invalidação e uma correção sobre o histograma do RootForm
+
+- `0x01028E13` (vtable `11344CA1 11344DCD 11344D99 11344CAB 11344E15 11344CC9 11344E25 11344CDF 11344E3B`, com os textos `Root`/`theme.bar` no objeto) é um **repassador de display**: `[this+0xC]` é o objeto interno (o `IDisplay`); os slots 4, 5 e 6 repassam para os slots 14, 19 e 18 do `IDisplay`. É o canvas que os formulários usam e por isso o `IDisplay` recebe os slots 14/18/19.
+- O callback do ouvinte do display (`0x11354159`) faz `0x11354178` (reprograma o estado do widget) e `0x1135BF74`, que é uma **invalidação**: monta um `AEERect {0, 0, [w+0xC], [w+0x10]}` e chama `pai->vtbl[3](pai, widget, &rect, 0)`, com `pai = [widget+0x14]`. A invalidação sobe pela árvore até quem trata no topo; o código do contêiner raiz que recebe isso e decide pintar é o que ainda não identifiquei.
+- Correção: o histograma de chamadas ao RootForm da seção 41 e o `[form-vt]` casam só pelo `pc` igual ao ponteiro de método; funções de arquivo do título (`tectoy+0x42D70..0x42E28`: abre, lê tamanho e dados de um `IFile`) também aparecem nele. Os slots 24/26/28/29 atribuídos ao RootForm são, em parte, leituras de arquivo e não chamadas à vtable do formulário. A conclusão de que o título não chama método de pintura do RootForm continua válida, mas os números por slot devem ser lidos com essa ressalva.
+- O `ZWHEEL_LLE_DRAW_SWEEP` com `0x01028E3F` mostrou que o slot 5 do contêiner da barra é `AddChild` (assinatura `(this, filho, posição, args)`), não `Draw`; varrer slots com `(this, canvas, 0, 0)` altera o estado e não serve para achar o desenho.
+
+## 46. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
