@@ -437,7 +437,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O retângulo alto vem de extents sem sentido: há `DrawRect` com `x=100 y=21 cx=1696 cy=0` e `y=12053`, ou seja, larguras/alturas de widgets calculadas com `IFont::MeasureText` placeholder (8 px por caractere) e `IFont` métricas inexistentes; é o próximo defeito a corrigir (o `AEEFontInfo`/`GetFontMetrics` do btfe).
 - Reproduzir: `ZWHEEL_LLE_FAKE_MIF=1 ZWHEEL_LLE_DUMP_UPDATE=268:/caminho/q.ppm ./test_zwheel_boot_lle` (o `DrawText` verboso mostra o número do `Update`).
 
-## 50. Próximos passos naturais
+## 50. De onde vêm os extents absurdos (diagnóstico parcial)
+
+- Cada borda de widget sai como quatro `DrawRect` de uma linha (`lr=0x1133BA2B`, fill `0`, frame `RGB_NONE`); o `DrawRect` verboso agora imprime `lr`. O retângulo gigante é `x=100 y=21 cx=1696 cy=12032` (e `y=12053`, `x=1796`, `x=-636`): um widget de texto cujo texto é a mensagem longa de 884 B (id 1108 de `tectoy_pt.brf`, 442 caracteres, as instruções do Z-Pad).
+- `ZWHEEL_LLE_TRACE_FONT=1` mostra as chamadas ao `IFont` do harness (`0x2F002A00`): slot 5 é `GetInfo(this, AEEFontInfo*, nSize=4)` (o stub devolve ascent 12, descent 4, de `lr=0x11357555`), e slot 4 é `MeasureText(this, texto, nChars, maxLargura, &nCabem, &nPixels)`; a medição da mensagem longa chega com `nChars = 0x1B0` e `maxLargura = 0x7FFFFFFF` (sem quebra de linha), de `lr=0x113576E9`. Com 8 px fixos por caractere a largura medida é 3456 px, e a altura 12032 = 752 linhas de 16 px não decorre disso; portanto a altura vem de outra conta do widget (quebra de linha com largura de coluna errada, ou métrica de linha), ainda não identificada.
+- Hipótese (não verificada): a quebra de linha do widget de texto chama `MeasureText` de novo com a largura da coluna e depende do `nCabem` devolvido; um `nCabem` que ignora espaços/limites de palavra (o stub devolve `min(n, maxLargura/8)`) pode gerar quase uma linha por caractere. O próximo teste é registrar as chamadas de `MeasureText` com `maxLargura` finita e ver a sequência de `nChars`.
+
+## 51. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

@@ -1416,8 +1416,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         fb_fill(h, rc2[0], rc2[1], rc2[2], rc2[3], c565);
                     }
                     if (g_verbose) {
-                        std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d fill=0x%08x frame=0x%08x\n",
-                                    rc2[0], rc2[1], rc2[2], rc2[3], r3, r2);
+                        std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d fill=0x%08x frame=0x%08x lr=0x%08x\n",
+                                    rc2[0], rc2[1], rc2[2], rc2[3], r3, r2, lr);
                     }
                 }
                 out = 0;
@@ -1542,6 +1542,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         }
         case F_IFONT: {
             if (slot <= 1) { out = 1; break; }
+            if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_FONT") && slot >= 3)
+                std::printf("    [IFont s%u] this=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", slot, r0, r1, r2, r3, lr);
             if (slot == 2) { poke(r2, 0); out = 3; break; }   // QueryInterface honesto
             if (slot == 4) {   // MeasureText(this, pcText=r1, nChars=r2, nMaxWidth=r3, int* pnFits=[sp], int* pnPixels=[sp+4])
                 // Metrica PLACEHOLDER: celula fixa de 8 px por caractere (nao ha motor de fonte real).
