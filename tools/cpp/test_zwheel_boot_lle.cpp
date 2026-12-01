@@ -139,7 +139,9 @@ static constexpr u32 APPCTX_OBJ = 0x2f003000u;
 // Canvas do harness: buffer RGB565 real entregue ao applet como "bitmap do
 // dispositivo". Se o applet pinta por escrita direta de memoria, os pixels
 // aparecem aqui.
-static constexpr u32 CANVAS     = 0x2d000000u;
+// O canvas NAO pode ficar em 0x2D000000: a pilha do guest ocupa 0x2C000000..0x2E100000 e uma
+// recursao profunda do firmware escrevia sobre o framebuffer (parecia "pixels" sem ninguem pintar).
+static constexpr u32 CANVAS     = 0x34000000u;
 static constexpr u32 CANVAS_SIZE = 640u * 480u * 2u;
 static constexpr u32 TRAMP_BASE = 0x2f010000u;
 static constexpr u32 SENTINEL   = 0x2f00f000u;
@@ -265,7 +267,7 @@ struct Harness {
     u32 prev_pc = 0;
     int avf_log = 0;
     u32 img_pfn = 0, img_user = 0;
-    int spin_log = 0, spin_n = 0;
+    int spin_log = 0, spin_n = 0, list_n = 0, cw_n = 0;
     bool win_on = false;
     u32 win_prev = 0, win_n = 0;
     std::pair<u32, u32> win_log[400];
@@ -535,6 +537,32 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         uc_reg_write(uc, UC_ARM_REG_PC, &next);
         return;
     }
+    if (pc == 0x10E89240u && h->list_n < 30) {   // percorre lista ligada de timers do firmware
+        ++h->list_n;
+        u32 r6v = 0, glob = 0, n44 = 0, n3c = 0, r1v = 0;
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6v);
+        uc_mem_read(uc, r6v, &glob, 4);
+        uc_mem_read(uc, r0 + 0x44u, &n44, 4);
+        uc_mem_read(uc, r0 + 0x3cu, &n3c, 4);
+        uc_reg_read(uc, UC_ARM_REG_R1, &r1v);
+        std::printf("    [timerlist] g=0x%08x node=0x%08x [+0x44]=0x%08x [+0x3c]=0x%08x\n", r6v, r0, n44, n3c);
+        (void)glob; (void)r1v;
+    }
+    if (pc == 0x10C97310u && h->spin_n < 6) {   // conversao ticks->ms: divisor = [g+0xc]
+        ++h->spin_n;
+        u32 lit = 0, g = 0, den = 0;
+        uc_mem_read(uc, 0x10c975a0u, &lit, 4);
+        uc_mem_read(uc, lit + 0xcu, &den, 4);
+        std::printf("    [ticks] literal=0x%08x [+0xc]=0x%08x (divisor) r0=0x%08x lr=0x%08x\n", lit, den, r0, lr);
+        (void)g;
+    }
+    if (pc == 0x101D8096u) {   // ERR_FATAL do firmware: imprime "<tipo> <mensagem>" e sai por semihosting
+        u32 r4v = 0, r5v = 0;
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_reg_read(uc, UC_ARM_REG_R5, &r5v);
+        std::printf("    [ERR_FATAL] r5='%s' r4='%s' (lr empilhado: ver [FAULT])\n",
+                    read_cstr(uc, r5v).substr(0, 100).c_str(), read_cstr(uc, r4v).substr(0, 160).c_str());
+    }
     if (pc == 0x1112FC0Cu && h->spin_n < 3) {
         ++h->spin_n;
         u32 a = 0, b = 0, ap = 0, bp = 0;
@@ -571,8 +599,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     }
     if (h->win_on) {   // janela de rastreio de saltos (ZWHEEL_LLE_TRACE_CTOR)
         static const bool all = std::getenv("ZWHEEL_LLE_TRACE_ALL") != nullptr;
-        if ((all || (pc != h->win_prev + 4u && pc != h->win_prev + 2u)) && h->win_n < 400 && pc < TRAMP_BASE) {
-            h->win_log[h->win_n++] = {h->win_prev, pc};
+        if ((all || (pc != h->win_prev + 4u && pc != h->win_prev + 2u)) && pc < TRAMP_BASE) {
+            h->win_log[h->win_n++ % 400u] = {h->win_prev, pc};
         }
         h->win_prev = pc;
     }
@@ -831,8 +859,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         if (wtrace) {
                             h->win_on = false;
                             std::printf("    [ctor-trace] clsid=0x%08x saltos:", clsid);
-                            for (u32 i = 0; i < h->win_n; ++i)
-                                std::printf(" %x>%x", h->win_log[i].first, h->win_log[i].second);
+                            for (u32 i = h->win_n > 70 ? h->win_n - 70 : 0; i < h->win_n; ++i)
+                                std::printf(" %x>%x", h->win_log[i % 400u].first, h->win_log[i % 400u].second);
                             std::printf("\n");
                         }
                         u32 got = 0; uc_mem_read(uc, r2, &got, 4);
@@ -1425,6 +1453,17 @@ static void hook_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, i
 // Loga escritas na faixa vigiada (o objeto do form) com PC e offset.
 static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t value, void* ud) {
     auto* h = static_cast<Harness*>(ud);
+    // Quem escreve no canvas? (ZWHEEL_LLE_CANVAS_WRITERS=1): primeiras escritas com PC/LR.
+    if (addr >= CANVAS && addr < CANVAS + CANVAS_SIZE && h->cw_n < 12 && std::getenv("ZWHEEL_LLE_CANVAS_WRITERS")) {
+        ++h->cw_n;
+        u32 pcv = 0, lrv = 0, spv = 0;
+        uc_reg_read(uc, UC_ARM_REG_PC, &pcv);
+        uc_reg_read(uc, UC_ARM_REG_LR, &lrv);
+        uc_reg_read(uc, UC_ARM_REG_SP, &spv);
+        std::printf("    [canvas-write] +0x%06x size=%d val=0x%llx pc=0x%08x lr=0x%08x sp=0x%08x depth=%d\n",
+                    static_cast<unsigned>(addr - CANVAS), size, static_cast<unsigned long long>(value),
+                    pcv, lrv, spv, g_depth);
+    }
     // Escritas no ppObj da sonda: revela se o modulo escreve mais que 4 bytes.
     if (h->probe_va && addr >= h->probe_va && addr < h->probe_va + 16u) {
         ++h->probe_writes[static_cast<u32>(addr - h->probe_va)];
@@ -1607,6 +1646,12 @@ int main() {
             uc_mem_write(uc, lock_tbl, zeros, sizeof(zeros));
             uc_mem_write(uc, 0x1145b520u, &owner_tbl, 4);
             uc_mem_write(uc, 0x1145b524u, &lock_tbl, 4);
+            // Taxa do relogio de sono: o init de tempo do SO (0x1106DBBC) chama
+            // set_rate(1<<15) = 32768 Hz, que grava em [0x11A75468+0xC]. Sem isso a
+            // conversao ticks->ms (0x10C9730C) divide por zero e o firmware aborta
+            // ("Arithmetic exception: Divide By Zero").
+            const u32 tick_hz = 32768u;
+            uc_mem_write(uc, 0x11a75468u + 0xcu, &tick_hz, 4);
         }
 
         // vtable de IFile: só um despachante (família F_IFILE não tem objeto fixo)
@@ -2475,6 +2520,12 @@ int main() {
                 }
                 std::printf("INFO:canvas — %u pixel(s) nao-zero de %zu (primeiro=%u)\n",
                             nz, canvas.size(), first);
+                if (const char* pr = std::getenv("ZWHEEL_LLE_DUMP_RAW")) {   // bytes crus do canvas
+                    if (FILE* pf = std::fopen(pr, "wb")) {
+                        std::fwrite(canvas.data(), 1, canvas.size() * sizeof(u16), pf);
+                        std::fclose(pf);
+                    }
+                }
                 if (const char* pp = std::getenv("ZWHEEL_LLE_DUMP_BMP")) {
                     if (FILE* pf = std::fopen(pp, "wb")) {
                         std::fprintf(pf, "P6\n%u %u\n255\n", 640u, 480u);

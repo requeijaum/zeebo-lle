@@ -266,7 +266,15 @@ A hipótese da seção 25 (construtor espera outra tarefa) estava errada. O laç
 Efeito: a bancada cai de ~14 s para ~1,6 s, e as chamadas ao RootForm sobem de 58 para 84.
 Os construtores de `0x01011811` e `0x01006C01` e a primeira chamada do ICM agora terminam em **semihosting `SYS_EXIT`** (`mov r0,#0x18; svc #0x123456`, razão `0x20026`): são asserts/abortos do firmware (`lr=0x10C9731F`, `0x11267D81`, `0x1041C310`). Ainda não sei quais condições os disparam; o ICM continua sendo criado na segunda chamada (`obj=0x301A9F00`).
 
-## 27. Próximos passos naturais
+## 27. O assert era "Divide By Zero" (taxa do relógio), e o canvas não pode ficar na pilha
+
+- Os dois construtores saíam por `svc #0x123456` (semihosting `SYS_EXIT`) dentro do `ERR_FATAL` do firmware (`0x101D8090..0x101D80C0`), que imprime `"<tipo>: <mensagem>"` caractere a caractere. `[ERR_FATAL]` agora mostra a mensagem: `Arithmetic exception: Divide By Zero`.
+- A divisão é a conversão ticks→ms em `0x10C9730C`, cujo divisor é `[0x11A75468+0xC]`. O setter dessa taxa (`0x10C9766A`, via veneiro `0x111300EC`) é chamado pelo init de tempo do SO em `0x1106DBBC` com `r0 = 1<<15`, ou seja **32768 Hz** (relógio de sono); o harness agora grava esse valor. É a evidência mais direta que tenho do valor, não uma medição em hardware.
+- Com isso os construtores deixam de abortar, mas ainda não devolvem objeto (`obj=0`) e passam a girar numa lista ligada de contextos em `0x10E89240` (`[0x1142208C]`, encadeada por `+0x3c`, nós de ~0x168 bytes na pilha do guest). Os nós se acumulam (aninhamento crescente), ou seja, é uma recursão do firmware, ainda não explicada.
+- **Defeito do harness corrigido:** o canvas estava mapeado em `0x2D000000`, dentro da pilha do guest (`0x2C000000..0x2E100000`). Quando essa recursão afundou a pilha até lá, o framebuffer encheu de dados de pilha e a bancada chegou a reportar `145077 pixels não-zero` sem que ninguém pintasse (ponteiros de código `0x10E8xxxx` e de pilha dentro do "frame"). O canvas foi movido para `0x34000000` e o relatório volta a `0 pixels`, que é o estado real. `ZWHEEL_LLE_CANVAS_WRITERS=1` mostra quem escreve no canvas e `ZWHEEL_LLE_DUMP_RAW` grava os bytes crus.
+- Nenhum pixel foi pintado de verdade até aqui.
+
+## 28. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
