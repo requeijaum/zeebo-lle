@@ -1415,6 +1415,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                                                           (((r3 >> 8) & 0xffu) >> 3));
                         fb_fill(h, rc2[0], rc2[1], rc2[2], rc2[3], c565);
                     }
+                    if (g_verbose && (rc2[2] > 1000 || rc2[3] > 1000)) {
+                        static int once = 0;
+                        if (once++ < 2) {
+                            std::printf("    [bigrect] pilha:");
+                            for (u32 k = 0; k < 64; ++k) {
+                                u32 w = 0;
+                                uc_mem_read(uc, sp + k * 4u, &w, 4);
+                                if ((w >= 0x11300000u && w < 0x11400000u) || (w >= 0x16000000u && w < 0x160a0000u)) std::printf(" +%u:%08x", k * 4u, w);
+                            }
+                            std::printf("\n");
+                        }
+                    }
                     if (g_verbose) {
                         std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d fill=0x%08x frame=0x%08x lr=0x%08x\n",
                                     rc2[0], rc2[1], rc2[2], rc2[3], r3, r2, lr);
@@ -1557,6 +1569,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                         if (!r1 || uc_mem_read(uc, r1 + 2u * static_cast<u32>(n), &ch, 2) != UC_ERR_OK || ch == 0) break;
                     }
                 }
+                if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_FONT"))
+                    std::printf("    [IFont measure] n=%d maxw=%d outp=0x%08x/0x%08x lr=0x%08x\n", n, static_cast<int32_t>(r3), outp[0], outp[1], lr);
                 int32_t fits = n;
                 const int32_t maxw = static_cast<int32_t>(r3);
                 if (maxw >= 0 && fits > maxw / 8) fits = maxw / 8;
