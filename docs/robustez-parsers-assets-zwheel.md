@@ -75,6 +75,12 @@ uStack_24 = (uint)uVar1 * 4 + uStack_24;
 Os únicos testes no caminho são `!= NULL` e alinhamento a 4 (`& 3`). Não localizei teto para a
 contagem nem comparação com o tamanho restante do arquivo.
 
+Detalhe de layout que fecha a conta: o array ocupa `count * 4` bytes a partir do cursor, e as
+estruturas de material vêm **depois** dele (`cursor + count*4 + i*0x44`). No arquivo de
+fábrica o cursor do array é `blob+0x2A4` (`0x34` + `hierarchy_count*0x9C`, com
+`hierarchy_count = 4` e sem a seção de meta-informação); com `count = 4`, os quatro materiais
+cabem em `blob+0x2B4` em diante.
+
 ### F3 — A mesma classe aparece na hierarquia  [leitura de binário]
 
 `FUN_0004b750` multiplica contagens lidas do blob (`hierarchy_count * 0x9c`,
