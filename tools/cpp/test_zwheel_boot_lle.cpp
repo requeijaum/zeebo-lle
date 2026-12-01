@@ -713,13 +713,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         std::printf("    [extent-in] r6=0x%08x [r6..]=%08x %08x %08x %08x sp=0x%08x\n", r6v, w[0], w[1], w[2], w[3], spv);
     }
     if (pc == 0x1135C06Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
-        u8 code[0x60] = {0};
-        uc_mem_read(uc, 0x1135C030u, code, sizeof(code));
-        std::printf("    [size-write] code@0x1135c030:");
-        for (u8 b : code) std::printf("%02x", b);
-        std::printf("\n    [size-write] r0-r7:");
-        for (int r = UC_ARM_REG_R0; r <= UC_ARM_REG_R7; ++r) { u32 v = 0; uc_reg_read(uc, r, &v); std::printf(" %08x", v); }
-        std::printf("\n");
+        u32 r3v = 0, r6v = 0, vt = 0;
+        uc_reg_read(uc, UC_ARM_REG_R3, &r3v);
+        uc_reg_read(uc, UC_ARM_REG_R6, &r6v);
+        uc_mem_read(uc, r0, &vt, 4);
+        u32 cls = 0;
+        for (const auto& c : h->created) if (c.obj && r0 >= c.obj && r0 < c.obj + 0x400u) cls = c.clsid;
+        std::printf("    [set-extent] widget=0x%08x clsid~0x%08x vt=0x%08x cx=%d cy=%d lr=0x%08x\n", r0, cls, vt, static_cast<int>(r3v), static_cast<int>(r6v), lr);
     }
     if (pc == 0x1134AC14u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
         u32 r1v = 0, r4v = 0, spv = 0, ov = 0, m2c = 0, sp6 = 0, cur = 0;
@@ -736,6 +736,24 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         u32 r2v = 0;
         uc_reg_read(uc, UC_ARM_REG_R2, &r2v);
         std::printf("    [pref-call] obj=0x%08x fn=0x%08x out=0x%08x lr=0x%08x\n", r0, r2v, r1, lr);
+    }
+    if (pc == 0x1134B08Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 sz[2] = {0, 0};
+        uc_mem_read(uc, r1, sz, 8);
+        std::printf("    [container-setextent] this=0x%08x size=%dx%d caller lr=0x%08x\n", r0, static_cast<int>(sz[0]), static_cast<int>(sz[1]), lr);
+    }
+    if (pc == 0x113411B2u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 ext[2] = {0, 0}, cext[2] = {0, 0};
+        uc_mem_read(uc, r0 + 0x10u, ext, 8);
+        uc_mem_read(uc, r1 + 0x10u, cext, 8);
+        std::printf("    [add-child] pai=0x%08x (ext %dx%d) filho=0x%08x (ext %dx%d) pos=%d lr=0x%08x\n", r0, static_cast<int>(ext[0]), static_cast<int>(ext[1]),
+                    r1, static_cast<int>(cext[0]), static_cast<int>(cext[1]), static_cast<int>(r2), lr);
+    }
+    if (pc == 0x104290ECu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STYLE")) {
+        u32 r4v = 0, e[2] = {0, 0};
+        uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
+        uc_mem_read(uc, r4v + 0x74u, e, 4);
+        std::printf("    [form-show] this=0x%08x [+0x74]=%d [+0x76]=%d\n", r4v, static_cast<int16_t>(e[0] & 0xffffu), static_cast<int16_t>(e[0] >> 16));
     }
     if (pc == 0x1607051Cu && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_STR")) {
         std::printf("    [show-msg] this=0x%08x id=%u lr=0x%08x\n", r0, r1, lr);

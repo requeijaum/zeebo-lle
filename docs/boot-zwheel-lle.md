@@ -513,7 +513,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Padrão: `PASS draws=1546 timers=192 textos=2 eventos=57`, 286 `Update`, `Z-Pad` legível sobre a boas-vindas. Os mutantes (`SWAP_HEAP_FILEMGR`, `SEEK_RETURNS_OFFSET`, `NO_XIP_DELEGATION`) continuam vermelhos e `test-clean-hygiene` verde.
 - Rastreador novo: `ZWHEEL_LLE_TRACE_BTFE=1` imprime chamadas ao `IDisplay`/`IBitmap`/`IFont`/`IImage` vindas do btfe e dos widgets. No boot o btfe faz só 3 chamadas ao `IDisplay` (slot 4, `GetDestination`) e nenhuma de desenho: o texto longo não passa pelo btfe nem pelo `DrawText`; os 4 widgets de texto restantes (9, 14, 2 e 432 caracteres) são medidos mas não desenhados (extents de largura ou altura 0 em `SetExtent`).
 
-## 62. Próximos passos naturais
+## 62. Por que o texto longo não é desenhado: os contêineres da tela do Z-Pad ficam com extent 0x0
+
+- Rastreadores novos em `ZWHEEL_LLE_TRACE_STYLE=1`: `[set-extent]` (cada `SetExtent` de widget, com o CLSID aproximado), `[container-setextent]` (entrada do `SetExtent` do contêiner, `0x1134B08C`, com tamanho e `lr` de quem chama), `[add-child]` (`AddChild`, `0x113411B2`, com extent do pai e do filho) e `[form-show]`.
+- Os widgets de texto `0x01028E2A` recebem tamanhos preferidos razoáveis (por exemplo 161x27, 30x29, 69x28, 112x29), mas os contêineres `0x01028E19` da tela do Z-Pad (`0x30201738`, `0x3027DC68`, `0x3028BE18`, `0x30347370`…) recebem `SetExtent` **0x0**, e os frames `0x01028E36`/imagem `0x01028E26` onde está o texto longo ficam com largura negativa (-70, -63, -20) — largura disponível menos preferência, com a disponível em 0.
+- Quem chama esse `SetExtent` 0x0 é o título (`tectoy+0x754A0`, `0x7F874`, `0x7F91C`): ele faz `obj->GetExtent(&r)` (`vtbl[5]`) e em seguida `obj->SetExtent(&r)` (`vtbl[7]`) com o mesmo valor; ou seja, só reaplica o extent que o contêiner já tem, que é 0. Na primeira tela o título dá o tamanho explícito (640x480, `lr=0x16001CA8`/`0x1603D528`); para a tela do Z-Pad ninguém dá 640x480 aos contêineres: o formulário (`0x301AE128`, filho do contêiner raiz `0x30040E30`, que tem 640x480) é adicionado ao raiz por `0x10429113` (forms) sem receber `SetExtent`.
+- `AddChild` (`0x113411B3`) não força relayout. Falta saber qual chamada do forms/widgets deveria propagar o extent do raiz ao formulário novo (candidatas: um `SetExtent` do formulário no `Show` ou um relayout pendente por `ISHELL_Resume`/timer que o harness não entrega). O `[form-show]` mostra que `+0x74/+0x76` do `RootForm` são 0 (origem, não tamanho; o retângulo de tela é lido por `GetClipRect` e já vale 640x480).
+- Pendente: ver o que o forms (`0x10429…`) faz ao empilhar um formulário (`Push`) e se a rotina de `Show` do formulário chama `SetExtent`; testar chamar `SetExtent(formulário, 640x480)` na mão, no harness, depois do `AddChild` do raiz, para ver se o texto longo e os botões aparecem.
+
+## 63. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
