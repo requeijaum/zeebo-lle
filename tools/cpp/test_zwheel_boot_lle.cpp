@@ -730,9 +730,11 @@ static BarHit bar_lookup(const std::vector<u8>& b, u32 res_id, int want_type = 0
 // ---------------------------------------------------------------------------
 static u32 call_guest(Harness* h, u32 entry, u32 r0, u32 r1, u32 r2, u32 r3);
 
+static std::vector<u32>* g_keypc = nullptr;   // ZWHEEL_LLE_KEY_APPLET: PCs de modulo executados na entrega da tecla
 static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     auto* h = static_cast<Harness*>(ud);
     const u32 pc = static_cast<u32>(address);
+    if (g_keypc && pc >= 0x16000000u && pc < 0x16100000u) g_keypc->push_back(pc);
     u32 r0 = 0, r1 = 0, r2 = 0, r3 = 0, lr = 0, sp = 0;
     uc_reg_read(uc, UC_ARM_REG_R0, &r0);
     uc_reg_read(uc, UC_ARM_REG_R1, &r1);
@@ -3096,6 +3098,10 @@ int main() {
             if (std::getenv("ZWHEEL_LLE_KEY_ROOT")) {
                 u32 root_o = 0, root_vt = 0, he = 0;
                 for (const auto& c : h.created) if (c.clsid == 0x01028e51u && c.obj) { root_o = c.obj; root_vt = c.vt; }
+                if (std::getenv("ZWHEEL_LLE_KEY_ROOT")[0] == '2' && root_o) {   // =2: um nivel abaixo (pApplet+0x24 -> +0x20)
+                    uc_mem_read(uc, root_o + 0x20u, &root_o, 4);
+                    uc_mem_read(uc, root_o, &root_vt, 4);
+                }
                 if (root_o && root_vt) uc_mem_read(uc, root_vt + 12u, &he, 4);
                 std::printf("    [key-root] root=0x%08x vt=0x%08x HandleEvent=0x%08x\n", root_o, root_vt, he);
                 auto fbhash = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
@@ -3110,6 +3116,41 @@ int main() {
             if (std::getenv("ZWHEEL_LLE_KEY_APPLET")) {
                 // Mesma varredura entregue ao applet (HandleEvent do tectoy): EVT_KEY, EVT_KEY_PRESS e EVT_KEY_RELEASE.
                 auto fbhash2 = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                if (std::getenv("ZWHEEL_LLE_TRACE_KEYPC")) {
+                    u32 f24 = 0, vt24 = 0, he24 = 0;
+                    uc_mem_read(uc, h.p_applet + 0x24u, &f24, 4);
+                    if (f24) uc_mem_read(uc, f24, &vt24, 4);
+                    if (vt24) uc_mem_read(uc, vt24 + 12u, &he24, 4);
+                    u32 cb[2] = {0, 0};
+                    if (f24) uc_mem_read(uc, f24 + 0xCu, cb, 8);
+                    std::printf("    [keypc] pApplet+0x24=0x%08x vtable=0x%08x HandleEvent=0x%08x [+0xC]=0x%08x [+0x10]=0x%08x\n", f24, vt24, he24, cb[0], cb[1]);
+                    // Cadeia de foco: [form+0x20] e o filho a quem o RootForm entrega primeiro cada evento.
+                    u32 cur = f24;
+                    for (int lvl = 0; cur && lvl < 6; ++lvl) {
+                        u32 vt = 0, fn3 = 0, nxt = 0, fnp[2] = {0, 0};
+                        uc_mem_read(uc, cur, &vt, 4);
+                        if (vt) uc_mem_read(uc, vt + 12u, &fn3, 4);
+                        uc_mem_read(uc, cur + 0xCu, fnp, 8);
+                        uc_mem_read(uc, cur + 0x20u, &nxt, 4);
+                        std::printf("    [keypc] cadeia[%d] obj=0x%08x vt=0x%08x slot3=0x%08x cb=0x%08x/0x%08x filho(+0x20)=0x%08x\n", lvl, cur, vt, fn3, fnp[0], fnp[1], nxt);
+                        cur = nxt;
+                    }
+                    // Compara o caminho de EVT_KEY de uma tecla tratada (CLR 0xE030) com o de uma seta (0xE031).
+                    std::vector<std::vector<u32>> tr;
+                    for (u32 k : {0xE030u, 0xE031u}) {
+                        std::vector<u32> v; g_keypc = &v;
+                        call_guest(&h, h.app_hevt, h.p_applet, 0x100u, k, 0);
+                        g_keypc = nullptr;
+                        tr.push_back(v);
+                        std::printf("    [keypc] AVK 0x%04x: %zu instrucoes de modulo, ultimas:", k, v.size());
+                        for (size_t i = v.size() > 6 ? v.size() - 6 : 0; i < v.size(); ++i) std::printf(" %08x", v[i]);
+                        std::printf("\n");
+                    }
+                    size_t i = 0;
+                    while (i < tr[0].size() && i < tr[1].size() && tr[0][i] == tr[1][i]) ++i;
+                    std::printf("    [keypc] divergem na instrucao %zu: CLR=0x%08x seta=0x%08x (anterior 0x%08x)\n", i,
+                                i < tr[0].size() ? tr[0][i] : 0u, i < tr[1].size() ? tr[1][i] : 0u, i ? tr[0][i - 1] : 0u);
+                }
                 for (u32 ev : {0x100u, 0x101u, 0x102u})
                     for (u32 k = 0xE000u; k < 0xE070u; ++k) {
                         const uint64_t h0 = fbhash2();
