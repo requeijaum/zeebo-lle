@@ -143,6 +143,7 @@ static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
 static constexpr u32 IFILE_VT   = 0x2f003800u;
 static constexpr u32 IGL_OBJ    = 0x2f003900u, IGL_VT    = 0x2f001a00u;
 static constexpr u32 IEGL_OBJ   = 0x2f003b00u, IEGL_VT   = 0x2f001c00u;
+static constexpr u32 IHID_OBJ   = 0x2f007000u, IHID_VT   = 0x2f007100u;   // IHID (0x0106C411): so rastreia
 static constexpr u32 IMED_OBJ   = 0x2f004200u, IMED_VT   = 0x2f004300u;   // IMedia (audio): hardware, nao emulado
 static constexpr u32 IIMG_OBJ   = 0x2f003f00u, IIMG_VT   = 0x2f004000u;   // IImage (GIF de abertura)
 static constexpr u32 IHIST_OBJ  = 0x2f003d00u, IHIST_VT  = 0x2f003e00u;
@@ -168,7 +169,7 @@ static constexpr u32 MOD_CODE = 0x16000200u;  // + 0x200 = AEEMod_Load real
 enum Fam : int {
     F_ISHELL = 0, F_IDISPLAY, F_IFILEMGR, F_IFONT, F_IENV, F_IBITMAP,
     F_ISCB, F_ISIG, F_IHEAP, F_IFILE, F_IHIST, F_IGL, F_IEGL,
-    F_IIMG = 14, F_IMED = 15   // base 14*64 = 896: logo depois de IGL/IEGL
+    F_IIMG = 14, F_IMED = 15, F_IHID = 16   // base 14*64 = 896: logo depois de IGL/IEGL
 };
 static constexpr u32 kStride = 64u;
 static constexpr u32 kGlSize = 96u;
@@ -193,6 +194,7 @@ static u32 fam_vtbl(int fam) {
         case F_IEGL:    return IEGL_VT;
         case F_IIMG:    return IIMG_VT;
         case F_IMED:    return IMED_VT;
+        case F_IHID:    return IHID_VT;
         default:        return 0;
     }
 }
@@ -1404,6 +1406,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     break;
                 }
                 if (clsid == 0x0100104fu) { poke(r2, IHIST_OBJ);  out = 0; break; }
+                if (clsid == 0x0106c411u && !std::getenv("ZWHEEL_LLE_NO_HID")) { poke(r2, IHID_OBJ); out = 0; break; }
                 if (clsid == 0x01012786u || clsid == 0x01012787u || clsid == 0x01012788u) {
                     poke(r2, IFONT_OBJ); out = 0; break;
                 }
@@ -2043,6 +2046,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             out = 0;
             break;
         }
+        case F_IHID: {
+            // IHID (AEECLSID_HID 0x0106C411): o tectoy o cria em 0x16086534 e enumera o controle. Por ora so
+            // rastreia as chamadas (ZWHEEL_LLE_TRACE_HID=1) e devolve SUCCESS; o contrato real ainda e desconhecido.
+            if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_HID"))
+                std::printf("    [IHID] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
+            if (slot <= 1) { out = 1; break; }
+            out = 0;
+            break;
+        }
         case F_IMED: {
             // IMedia de audio (sounds_*.wav): o caminho de som usa DSP/codec, fora do
             // escopo; todo metodo devolve SUCCESS e QueryInterface devolve o proprio objeto.
@@ -2614,7 +2626,7 @@ int main() {
             {IFONT_OBJ, IFONT_VT},   {IENV_OBJ, IENV_VT},   {IBMP_OBJ, IBMP_VT},
             {IHEAP_OBJ, IHEAP_VT},   {ISCB_OBJ, ISCB_VT},   {ISIG_OBJ, ISIG_VT},
             {IGL_OBJ, IGL_VT},       {IEGL_OBJ, IEGL_VT},   {IHIST_OBJ, IHIST_VT},
-            {IIMG_OBJ, IIMG_VT},     {IMED_OBJ, IMED_VT},
+            {IIMG_OBJ, IIMG_VT},     {IMED_OBJ, IMED_VT},     {IHID_OBJ, IHID_VT},
         };
         for (const auto& o : objs) uc_mem_write(uc, o.obj, &o.vt, 4);
         // O bitmap do dispositivo aponta para o canvas: +0x08 e onde o codigo do
@@ -2626,7 +2638,7 @@ int main() {
         uc_mem_write(uc, APPCTX_OBJ + 0x14, &disp, 4);
 
         const u32 bx_lr = 0xe12fff1eu;
-        for (u32 i = 0; i < 1024u; ++i) uc_mem_write(uc, TRAMP_BASE + i * 4u, &bx_lr, 4);
+        for (u32 i = 0; i < 1152u; ++i) uc_mem_write(uc, TRAMP_BASE + i * 4u, &bx_lr, 4);
 
         auto fill = [&](int fam, u32 vt, u32 nslots) {
             for (u32 s = 0; s < nslots; ++s) {
@@ -2648,6 +2660,7 @@ int main() {
         fill(F_IEGL, IEGL_VT, kGlSize);
         fill(F_IIMG, IIMG_VT, 64);
         fill(F_IMED, IMED_VT, 64);
+        fill(F_IHID, IHID_VT, 64);
         // Tabelas de lock do kernel (APPS 0x1145B520/0x1145B524): o firmware as aloca no
         // boot do SO, que o harness nao executa. A funcao de lock em 0x1112FBD8 (id 0..7)
         // desreferencia os dois ponteiros; com NULL ela escrevia em memoria nao mapeada.
