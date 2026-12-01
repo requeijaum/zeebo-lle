@@ -54,20 +54,30 @@ std::vector<Vertex> IglHook::assemble(GuestMachine& gm, int first, int count){
         Vertex vx{};
         vx.r=current_color_.r; vx.g=current_color_.g;
         vx.b=current_color_.b; vx.a=current_color_.a;
-        if(vtx_.enabled){ u32 p=vtx_.va + e*stride(vtx_);
-            vx.x=gm.read_component(p, vtx_.type);
-            vx.y=gm.read_component(p+glenum::type_size(vtx_.type), vtx_.type);
-            if(vtx_.size>=3) vx.z=gm.read_component(p+2*glenum::type_size(vtx_.type), vtx_.type);
+        const int type_sz = glenum::type_size(vtx_.type);
+        const auto safe_addr = [](u32 base, int idx, int st, int comp_off) -> u32 {
+            const int64_t off = static_cast<int64_t>(idx) * static_cast<int64_t>(st) + comp_off;
+            return static_cast<u32>(static_cast<uint64_t>(base) + static_cast<uint64_t>(off));
+        };
+        if(vtx_.enabled){
+            const int st = stride(vtx_);
+            vx.x=gm.read_component(safe_addr(vtx_.va, e, st, 0), vtx_.type);
+            vx.y=gm.read_component(safe_addr(vtx_.va, e, st, type_sz), vtx_.type);
+            if(vtx_.size>=3) vx.z=gm.read_component(safe_addr(vtx_.va, e, st, 2*type_sz), vtx_.type);
         }
-        if(col_.enabled){ u32 p=col_.va + e*stride(col_);
-            vx.r=gm.read_component(p, col_.type);
-            vx.g=gm.read_component(p+glenum::type_size(col_.type), col_.type);
-            vx.b=gm.read_component(p+2*glenum::type_size(col_.type), col_.type);
-            if(col_.size>=4) vx.a=gm.read_component(p+3*glenum::type_size(col_.type), col_.type);
+        if(col_.enabled){
+            const int st = stride(col_);
+            const int csz = glenum::type_size(col_.type);
+            vx.r=gm.read_component(safe_addr(col_.va, e, st, 0), col_.type);
+            vx.g=gm.read_component(safe_addr(col_.va, e, st, csz), col_.type);
+            vx.b=gm.read_component(safe_addr(col_.va, e, st, 2*csz), col_.type);
+            if(col_.size>=4) vx.a=gm.read_component(safe_addr(col_.va, e, st, 3*csz), col_.type);
         }
-        if(tex_.enabled){ u32 p=tex_.va + e*stride(tex_);
-            vx.u=gm.read_component(p, tex_.type);
-            vx.v=gm.read_component(p+glenum::type_size(tex_.type), tex_.type);
+        if(tex_.enabled){
+            const int st = stride(tex_);
+            const int tsz = glenum::type_size(tex_.type);
+            vx.u=gm.read_component(safe_addr(tex_.va, e, st, 0), tex_.type);
+            vx.v=gm.read_component(safe_addr(tex_.va, e, st, tsz), tex_.type);
         }
         transform_vertex(mvp_, vx);   // obj -> NDC (vértice pronto p/ o rasterizer)
         v.push_back(vx);

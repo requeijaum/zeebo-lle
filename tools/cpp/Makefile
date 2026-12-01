@@ -1162,6 +1162,53 @@ test-sdcard-evil: test_sdcard
 	elif [ $$rc -eq 77 ]; then echo "test-sdcard-evil: SKIP (exit 77, $(ZEEBO_SDIMG) ausente)"; \
 	else echo "test-sdcard-evil: FAIL (rc=$$rc)"; exit 1; fi
 
+# Tier B: scanner do ConstFile ROMFS (178 entradas), módulos XIP embutidos
+# (forms/widgets/isql/qcsans_ttf), AEEHelperFuncs @ 0x10a7440c e tabelas OEM.
+test_apps_romfs: test_apps_romfs.cpp zeebo_apps_romfs.h zeebo_brew_mif.h
+	$(CXX) $(CXXFLAGS) -o $@ test_apps_romfs.cpp
+
+test-apps-romfs: test_apps_romfs
+	./test_apps_romfs ../../nand/1.1.2_APPS.bin
+	@$(CXX) $(CXXFLAGS) -DZEEBO_APPS_ROMFS_MUTANT_SWAP_OFFSETS=1 -o test_apps_romfs_mutant test_apps_romfs.cpp
+	@out=$$(./test_apps_romfs_mutant ../../nand/1.1.2_APPS.bin 2>&1); rc=$$?; \
+	rm -f test_apps_romfs_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante SWAP_OFFSETS passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:romfs-xip-mods'; then \
+	  echo "FAIL: mutante SWAP_OFFSETS nao reprovou em romfs-xip-mods"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante SWAP_OFFSETS fica vermelho em romfs-xip-mods"
+	@$(CXX) $(CXXFLAGS) -DZEEBO_APPS_ROMFS_MUTANT_SHIFTED_CLASS_TABLE=1 -o test_apps_romfs_mutant test_apps_romfs.cpp
+	@out=$$(./test_apps_romfs_mutant ../../nand/1.1.2_APPS.bin 2>&1); rc=$$?; \
+	rm -f test_apps_romfs_mutant; \
+	if [ $$rc -eq 0 ]; then echo "FAIL: mutante SHIFTED_CLASS_TABLE passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:static-class-table'; then \
+	  echo "FAIL: mutante SHIFTED_CLASS_TABLE nao reprovou em static-class-table"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante SHIFTED_CLASS_TABLE fica vermelho em static-class-table"
+
+# Tier B/A-skip: bancada LLE de AEEMod_Load e dos parsers QXM/QXA/QXT de tectoy.mod
+# com guard pages UC_PROT_NONE + prova de corrupção de vptr adjacente no heap.
+# Retorna exit 77 (SKIP) em clean clone sem tectoy.mod / assets de 274755.
+test_zwheel_parsers_lle: test_zwheel_parsers_lle.cpp
+	$(CXX) $(CXXFLAGS) -o $@ test_zwheel_parsers_lle.cpp -lunicorn
+
+test-zwheel-parsers-lle: test_zwheel_parsers_lle
+	@./test_zwheel_parsers_lle; rc=$$?; \
+	if [ $$rc -eq 77 ]; then echo "test-zwheel-parsers-lle: SKIP (exit 77, tectoy.mod/assets ausentes)"; exit 0; fi; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_MUTANT_WEAK_GUARD=1 -o test_zwheel_parsers_lle_mutant test_zwheel_parsers_lle.cpp -lunicorn; \
+	out=$$(./test_zwheel_parsers_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_parsers_lle_mutant; \
+	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante WEAK_GUARD passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:qxm-oob-guard'; then \
+	  echo "FAIL: mutante WEAK_GUARD nao reprovou em qxm-oob-guard"; printf '%s\n' "$$out"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:qxt-oob-read'; then \
+	  echo "FAIL: mutante WEAK_GUARD nao reprovou em qxt-oob-read"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante WEAK_GUARD fica vermelho em qxm-oob-guard E qxt-oob-read"; \
+	$(CXX) $(CXXFLAGS) -DZEEBO_ZWHEEL_MUTANT_NO_RELOC_PFX=1 -o test_zwheel_parsers_lle_mutant test_zwheel_parsers_lle.cpp -lunicorn; \
+	out=$$(./test_zwheel_parsers_lle_mutant 2>&1); mrc=$$?; rm -f test_zwheel_parsers_lle_mutant; \
+	if [ $$mrc -eq 0 ]; then echo "FAIL: mutante NO_RELOC_PFX passou"; exit 1; fi; \
+	if ! printf '%s\n' "$$out" | grep -q 'RED:aeemod-load'; then \
+	  echo "FAIL: mutante NO_RELOC_PFX nao reprovou em aeemod-load"; printf '%s\n' "$$out"; exit 1; fi; \
+	echo "OK: mutante NO_RELOC_PFX fica vermelho em aeemod-load"
+
 # ---------------------------------------------------------------------------
 # QW99 Part 1 — truthful test tiers. The aggregate `check` mixes two classes of
 # gate: (A) clean-clone-safe gates that need NO proprietary NAND, and (B) gates
@@ -1183,7 +1230,7 @@ test-sdcard-evil: test_sdcard
 # loads NAND) plus test-rex test-zwheel test-efs2-fs test-efs2-zwheel
 # test-efs2-zwheel-loop test-debug-agent.
 NAND_REQUIRED_BINS := ../../nand/1.1.2_AMSS.bin ../../nand/1.1.2_APPS.bin ../../nand/1.1.2.bin
-FIRMWARE_TARGETS := test test-zwheel-preview test-rex test-zwheel test-efs2-fs test-efs2-zwheel test-efs2-zwheel-loop test-debug-agent test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-shell-semantics test-efs2-guard-real test-sdcc-probe
+FIRMWARE_TARGETS := test test-zwheel-preview test-rex test-zwheel test-efs2-fs test-efs2-zwheel test-efs2-zwheel-loop test-debug-agent test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-shell-semantics test-efs2-guard-real test-sdcc-probe test-apps-romfs test-zwheel-parsers-lle
 
 check-fast: test-clean-hygiene test-efs2apps test-gpu test-qdsp5 test-input \
        test-cli \
@@ -1300,13 +1347,13 @@ clean:
 	      test_save_state test_audio_sink test_audio_lifetime test_elf_bounds test_nand_relocator_bounds test_video_mmio test_mddi_scanout test_shared_memory test_brew_mod_entry test_jit_code_hook test_jit_fault_report test_jit_lockstep test_jit_cp15 test_jit_unaligned_ldr test_jit_cp15_reset test_jit_lost_write test_jit_unmapped_asymmetry test_jit_cp15_tlb_lockdown test_jit_ldm_usr_rfe test_vtlb_remap_asymmetry test_uc_cpu_model_order test_rex_literal_pool test_pc_rel_reg_offset test_jt_pc_load_hook test_elf_pa_load test_rodata_probe_control test_split_id_bss_clobber test_slide_detector test_control_server test_l4_mmu test_l4_mmu_uc test_l4_mmu_revoke test_l4_space_map test_l4_thread_ctx test_l4_kip_trap test_l4_mmu_txn test_l4_thread_table test_exregs_activation test_l4_ipc_msgtag test_l4_ipc_dispatch test_brew_mif test_brew_timer test_l4_space_switch test_l4_base_ext_share test_l4_base_ext_activate test_l4_thread_sid_ctx test_l4_deferred_space_switch \
 	      zeebo_zwheel_harness zeebo_efs2apps zeebo_rex_harness \
 	      zeebo_input_harness test_efs2_fs zeebo_partition zeebo_elf zeebo_boot zeebo_bootinfo_harness \
-	      zeebo_lle_txn_probe test_probe_registry test_cli_paths test_intr_pc_resume test_mapcontrol_frame_resume test_threadspace_frame_resume test_exregs_frame_resume test_svc_thumb_resume test_exregs_ig_naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test_module_gate test_module_gate_mutant test_vic_irq test_gpt_timer test_proccomm test_proccomm_integration test_proccomm_production_order test_peripheral_bus test_dd1a_diag test_efs2_module_guard test_efs2_module_guard_mutant test_efs2_guard_real test_zeetris_ishell test_zeetris_lifecycle test_zeetris_live_shell test_zeetris_shell_provenance test_zeetris_shell_semantics test_zeetris_full_lifecycle test_zeetris_runner test_zeetris_playable test_linux_boot test_o3_baremetal test_linux_mmu_contract test_zeetris_runner_contract test_sdcard test_sdcard_mutant test_sdcard_seam test_sdcard_seam_mutant test_sdcard_seam.img test_sdcc_probe test_sdcc_probe_mutant *.o
+	      zeebo_lle_txn_probe test_probe_registry test_cli_paths test_intr_pc_resume test_mapcontrol_frame_resume test_threadspace_frame_resume test_exregs_frame_resume test_svc_thumb_resume test_exregs_ig_naming test_smd_bridge_bounds test_applet_dispatch test_applet_exec_perm test_module_gate test_module_gate_mutant test_vic_irq test_gpt_timer test_proccomm test_proccomm_integration test_proccomm_production_order test_peripheral_bus test_dd1a_diag test_efs2_module_guard test_efs2_module_guard_mutant test_efs2_guard_real test_zeetris_ishell test_zeetris_lifecycle test_zeetris_live_shell test_zeetris_shell_provenance test_zeetris_shell_semantics test_zeetris_full_lifecycle test_zeetris_runner test_zeetris_playable test_linux_boot test_o3_baremetal test_linux_mmu_contract test_zeetris_runner_contract test_sdcard test_sdcard_mutant test_sdcard_seam test_sdcard_seam_mutant test_sdcard_seam.img test_sdcc_probe test_sdcc_probe_mutant test_apps_romfs test_apps_romfs_mutant test_zwheel_parsers_lle test_zwheel_parsers_lle_mutant *.o
 	rm -rf testkit/build
 	rm -f test_qdsp5_doorbell_probe
 	$(MAKE) -C qdsp5 -f Makefile.qdsp5 clean
 	$(MAKE) -C gpu -f Makefile.gpu clean
 
-.PHONY: test-linux-vic test-linux-keys test-linux-hid check-linux-boot all check check-fast check-firmware check-full test test-cli clean test-qdsp5-doorbell-probe clean-qdsp5-doorbell-probe test-mddi-scanout test-zeetris-lifecycle test-zeetris-runner test-zeetris-playable test-zeetris-playable-selftest test-linux-boot test-linux-boot-selftest test-o3-baremetal test-o3-baremetal-selftest test-linux-mmu-contract test-linux-mmu-contract-selftest gpu test-gpu test-qdsp5 test-zwheel test-rex test-core1 test-zwheel-preview test-efs2-zwheel test-efs2-zwheel-loop test-efs2-game-reksio test-debug-agent test-input test-efs2-fs test-bootinfo-real test-txn test-clean-hygiene test-module-gate test-vic-irq test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0 test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-full-lifecycle test-zeetris-runner-contract test-efs2-module-guard test-efs2-guard-real test-sdcard test-sdcard-seam test-sdcard-evil test-sdcc-probe
+.PHONY: test-linux-vic test-linux-keys test-linux-hid check-linux-boot all check check-fast check-firmware check-full test test-cli clean test-qdsp5-doorbell-probe clean-qdsp5-doorbell-probe test-mddi-scanout test-zeetris-lifecycle test-zeetris-runner test-zeetris-playable test-zeetris-playable-selftest test-linux-boot test-linux-boot-selftest test-o3-baremetal test-o3-baremetal-selftest test-linux-mmu-contract test-linux-mmu-contract-selftest gpu test-gpu test-qdsp5 test-zwheel test-rex test-core1 test-zwheel-preview test-efs2-zwheel test-efs2-zwheel-loop test-efs2-game-reksio test-debug-agent test-input test-efs2-fs test-bootinfo-real test-txn test-clean-hygiene test-module-gate test-vic-irq test-gpt-timer test-proccomm test-proccomm-integration test-proccomm-production-order test-peripheral-bus test-dd1a test-scan-deps test-vtbl-layout test-pc14-r0 test-zeetris-live-shell test-zeetris-shell-provenance test-zeetris-full-lifecycle test-zeetris-runner-contract test-efs2-module-guard test-efs2-guard-real test-sdcard test-sdcard-seam test-sdcard-evil test-sdcc-probe test-apps-romfs test-zwheel-parsers-lle
 zeebo_partition: zeebo_partition.cpp zeebo_devices.h
 	$(CXX) $(CXXFLAGS) -o $@ zeebo_partition.cpp -lunicorn
 
