@@ -207,13 +207,27 @@ struct Harness {
 
     struct Ev { u32 cls, evt, wp, dwp; };
     std::vector<Ev> events;
+
+    struct Timer { u32 ms, pfn, puser; };
+    std::vector<Timer> timers;
+
+    struct Draw {
+        int  slot = 0;              // índice de vtable em IDisplay
+        u32  a1 = 0, a2 = 0, a3 = 0;
+        u32  s0 = 0, s1 = 0;        // [sp], [sp+4]
+        std::string text;           // decodificado de DrawText
+    };
+    std::vector<Draw> draws_log;
+    std::vector<std::string> text_drawn;   // todo texto efetivamente desenhado
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
     std::vector<std::string> missed;
-    int timers = 0;
     int draws  = 0;
     int gl_calls = 0;
     int unhandled_clsids = 0;
+    // Histograma de chamadas de plataforma (verboso): família*100+slot -> contagem.
+    std::map<u32, u32> call_hist;
+    std::vector<u32> clsids_seen;
 };
 
 // ---------------------------------------------------------------------------
@@ -272,6 +286,23 @@ static std::string read_cstr(uc_engine* uc, u32 va) {
     std::memset(buf, 0, sizeof(buf));
     if (uc_mem_read(uc, va, buf, sizeof(buf) - 1) != UC_ERR_OK) return std::string();
     return std::string(buf);
+}
+
+// Lê uma string AECHAR (UTF-16LE) do guest; ASCII é o caso real do firmware.
+static std::string read_utf16(uc_engine* uc, u32 va, int nchars) {
+    if (!va || nchars <= 0) return std::string();
+    if (nchars > 256) nchars = 256;
+    std::vector<char16_t> buf(static_cast<size_t>(nchars) + 1, 0);
+    if (uc_mem_read(uc, va, buf.data(), static_cast<size_t>(nchars) * 2) != UC_ERR_OK) {
+        return std::string();
+    }
+    std::string s;
+    for (int i = 0; i < nchars; ++i) {
+        const char16_t c = buf[static_cast<size_t>(i)];
+        if (!c) break;
+        s.push_back(c < 0x80 ? static_cast<char>(c) : '?');
+    }
+    return s;
 }
 
 static std::string lower_slash(std::string s) {
@@ -365,19 +396,51 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     const int fam  = static_cast<int>(idx / kStride);
     const u32 slot = idx % kStride;
     u32 out = 0;
+    ++h->call_hist[static_cast<u32>(fam) * 100u + slot];
 
     switch (fam) {
         case F_ISHELL: {
             if (slot <= 1) { out = 1; break; }
             if (slot == 2) {  // CreateInstance(this, clsid=r1, ppObj=r2)
                 const u32 clsid = r1;
+                if (h->clsids_seen.size() < 200) h->clsids_seen.push_back(clsid);
 #if ZEEBO_ZWHEEL_BOOT_MUTANT_SWAP_HEAP_FILEMGR
                 if (clsid == 0x01001002u) { poke(r2, IFMGR_OBJ); out = 0; break; }
                 if (clsid == 0x01001003u) { poke(r2, IHEAP_OBJ); out = 0; break; }
 #endif
+                // Núcleo do shell: essas três classes são do próprio shell, não de módulo.
                 if (clsid == 0x01001001u || clsid == 0x0100102bu) { poke(r2, IDISP_OBJ);  out = 0; break; }
                 if (clsid == 0x01001003u) { poke(r2, IFMGR_OBJ);  out = 0; break; }
                 if (clsid == 0x01001002u) { poke(r2, IHEAP_OBJ);  out = 0; break; }
+                // Ordem do shell real: módulos primeiro; stub só para o que nenhum
+                // módulo de ROM implementa (HID, overlay etc.).
+                {
+                    bool xok = false;
+#if !ZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION
+                    for (const auto& m : h->mods) {
+                        if (!m.p_module || !m.ci_fn) continue;
+                        const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, r2);
+                        u32 got = 0;
+                        uc_mem_read(uc, r2, &got, 4);
+                        if (rc == 0 && got) { out = 0; xok = true; break; }
+                    }
+#endif
+                    if (xok) break;
+                }
+                // Classes OEM que vivem no núcleo do firmware (não em .mod): o
+                // construtor real está em APPS e recebe (pIShell, clsid, ppObj).
+                if (clsid == 0x01006c05u) {   // ZEEBOMCP
+                    out = call_guest(h, 0x11085cb9u, ISHELL_OBJ, clsid, r2, 0);
+                    break;
+                }
+                if (clsid == 0x01011810u) {   // ICM
+                    out = call_guest(h, 0x10ca68d1u, ISHELL_OBJ, clsid, r2, 0);
+                    break;
+                }
+                if (clsid == 0x01001011u) {   // IConfig (construtor real em APPS)
+                    out = call_guest(h, 0x112f2aa9u, ISHELL_OBJ, clsid, r2, 0);
+                    break;
+                }
                 if (clsid == 0x0100104fu) { poke(r2, IHIST_OBJ);  out = 0; break; }
                 if (clsid == 0x01012786u || clsid == 0x01012787u || clsid == 0x01012788u) {
                     poke(r2, IFONT_OBJ); out = 0; break;
@@ -389,19 +452,9 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (clsid == 0x0102eb52u || clsid == 0x01030852u || clsid == 0x0102f681u) {
                     poke(r2, IEGL_OBJ); out = 0; break;
                 }
-                // Classe implementada por um módulo XIP real: delega ao CreateInstance
-                // nativo do módulo (comportamento do shell BREW).
-                bool ok = false;
-#if !ZEEBO_ZWHEEL_BOOT_MUTANT_NO_XIP_DELEGATION
-                for (const auto& m : h->mods) {
-                    if (!m.p_module || !m.ci_fn) continue;
-                    const u32 rc = call_guest(h, m.ci_fn, m.p_module, ISHELL_OBJ, clsid, r2);
-                    u32 got = 0;
-                    uc_mem_read(uc, r2, &got, 4);
-                    if (rc == 0 && got) { out = 0; ok = true; break; }
-                }
-#endif
-                if (!ok) { ++h->unhandled_clsids; out = 3; }
+                ++h->unhandled_clsids;
+                if (g_verbose) std::printf("    [STUB-CLASS] 0x%08x\n", clsid);
+                out = 3;
                 break;
             }
             if (slot == 4) {  // GetDeviceInfo(this, AEEDeviceInfo* pdi=r1)
@@ -410,7 +463,18 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
-            if (slot == 11) { ++h->timers; out = 0; break; }   // SetTimer
+            if (slot == 11) {   // SetTimer(this, dwMsecs=r1, pfn=r2, pUser=r3)
+                h->timers.push_back({r1, r2, r3});
+                out = 0;
+                break;
+            }
+            if (slot == 12) {   // CancelTimer(this, pfn=r1, pUser=r2)
+                for (auto it = h->timers.begin(); it != h->timers.end(); ++it) {
+                    if (it->pfn == r1 && it->puser == r2) { h->timers.erase(it); break; }
+                }
+                out = 0;
+                break;
+            }
             if (slot == 21) {  // SendEvent(this, flags=r1, cls=r2, evt=r3, wp=[sp], dwp=[sp+4])
                 u32 wparam[2] = {0, 0};
                 uc_mem_read(uc, sp, wparam, 8);
@@ -427,7 +491,47 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         }
         case F_IDISPLAY: {
             if (slot <= 1) { out = 1; break; }
-            if (slot >= 4 && slot <= 7) { ++h->draws; out = 0; break; }
+            if (slot == 1) {   // GetFontMetrics(this, AEEFont, int* ascent, int* descent)
+                poke(r2, 12);
+                poke(r3, 4);
+                out = 0;
+                break;
+            }
+            if (slot == 2) {   // MeasureTextEx(this, font, text, nChars, maxWidth, int* pnFits)
+                u32 sw[2] = {0, 0};
+                uc_mem_read(uc, sp, sw, 8);
+                if (sw[0]) poke(sw[0], 1);
+                out = (r3 & 0xffffu) * 7u;
+                break;
+            }
+            if (slot >= 4 && slot <= 7) {
+                ++h->draws;
+                Harness::Draw d;
+                d.slot = static_cast<int>(slot);
+                d.a1 = r1; d.a2 = r2; d.a3 = r3;
+                u32 sw[4] = {0, 0, 0, 0};
+                uc_mem_read(uc, sp, sw, 16);
+                d.s0 = sw[0]; d.s1 = sw[1];
+                if (slot == 4) {           // DrawText(this, font, AECHAR* txt, nChars, x, y, rect, flags)
+                    d.text = read_utf16(uc, r2, static_cast<int>(r3 & 0xffffu));
+                    if (!d.text.empty()) h->text_drawn.push_back(d.text);
+                } else if (slot == 5 && r1) {  // DrawRect(this, AEERect* prc, frame, fill, flags)
+                    int16_t rect[4] = {0, 0, 0, 0};
+                    uc_mem_read(uc, r1, rect, 8);
+                    if (g_verbose) {
+                        std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d\n",
+                                    rect[0], rect[1], rect[2], rect[3]);
+                    }
+                }
+                if (g_verbose && h->draws_log.size() < 400) {
+                    std::printf("    [IDisplay %d] a1=0x%08x a2=0x%08x a3=0x%08x s0=%u s1=%u%s%s\n",
+                                d.slot, d.a1, d.a2, d.a3, d.s0, d.s1,
+                                d.text.empty() ? "" : " txt=", d.text.c_str());
+                }
+                if (h->draws_log.size() < 4000) h->draws_log.push_back(std::move(d));
+                out = (slot == 4) ? 0u : 0u;
+                break;
+            }
             if (slot == 16) { poke(r1, IBMP_OBJ); out = 0; break; }   // GetDeviceBitmap
             if (slot == 20) { poke(r1, IDISP_OBJ); out = 0; break; }  // Clone
             out = 0;
@@ -548,8 +652,19 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             out = 0;
             break;
         }
-        case F_ISCB: {   // AEECLSID_SIGNALCBFACTORY (0x0102fa3e)
+        case F_ISCB: {   // 0x0102fa3e — interface ainda nao documentada
             if (slot <= 1) { out = 1; break; }
+            if (g_verbose) {
+                static int shown = 0;
+                ++shown;
+                if (shown <= 10 || shown % 500 == 0) {
+                    u32 pc_now = 0;
+                    uc_reg_read(uc, UC_ARM_REG_PC, &pc_now);
+                    std::printf("    [ISCB s%u #%d] this=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x "
+                                "lr=0x%08x tramp=0x%08x\n",
+                                slot, shown, r0, r1, r2, r3, lr, pc_now);
+                }
+            }
             poke(r1, ISIG_OBJ); poke(r2, ISIG_OBJ); poke(r3, ISIG_OBJ);
             out = 0;
             break;
@@ -1057,6 +1172,13 @@ int main() {
             if (vt2) uc_mem_read(uc, vt2 + 8, &hevt, 4);
             h.p_applet = p_app;
             h.app_hevt = hevt;
+            if (g_verbose) {
+                u32 w[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                uc_mem_read(uc, p_app, w, sizeof(w));
+                std::printf("    [applet] p=0x%08x words:", p_app);
+                for (u32 x : w) std::printf(" 0x%08x", x);
+                std::printf("\n    [applet] HandleEvent real=0x%08x (pApplet+0x18)\n", w[6]);
+            }
         }
 
         char msg[200];
@@ -1080,6 +1202,74 @@ int main() {
             check(false, "app-start", "sem pApplet/HandleEvent para iniciar o applet");
         }
 
+        // ---- bateria de eventos + bombeamento de timers ----
+        // Cada evento é entregue ao HandleEvent e, em seguida, os timers
+        // registrados são disparados: é assim que o shell real avança o applet
+        // entre dois eventos de input.
+        size_t fired = 0;
+        auto pump = [&]() {
+            for (int round = 0; round < 2 && fired < 400; ++round) {
+                const std::vector<Harness::Timer> snapshot = h.timers;  // callbacks cancelam
+                if (snapshot.empty()) break;
+                for (const auto& t : snapshot) {
+                    if (fired >= 400) break;
+                    if (!t.pfn) continue;
+                    call_guest(&h, t.pfn, t.puser, 0, 0, 0);
+                    ++fired;
+                }
+            }
+        };
+        pump();
+        {
+            struct EvKind { const char* name; u32 evt; u32 wp; };
+            const EvKind battery[] = {
+                {"EVT_KEY_PRESS(AVK_SELECT)", 0x101, 23},
+                {"EVT_KEY(0x100)",            0x100, 0},
+                {"EVT(0x104)",                0x104, 0},
+                {"EVT(0x110)",                0x110, 0},
+                {"EVT_KEY_PRESS(AVK_UP)",     0x101, 20},
+                {"EVT_KEY_PRESS(AVK_DOWN)",   0x101, 21},
+            };
+            for (const auto& e : battery) {
+                const int before = h.draws;
+                const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, e.evt, e.wp, 0);
+                pump();
+                if (g_verbose) {
+                    std::printf("    [event] %-24s rc=%u draws+%d (total %d)\n",
+                                e.name, rc, h.draws - before, h.draws);
+                }
+            }
+        }
+        // Varredura exploratória: com ZWHEEL_LLE_EVT_SWEEP=1, varre faixas de
+        // AEEEvent e reporta qual delas faz o applet desenhar. Não é portão;
+        // é instrumento de descoberta (usado para mapear o contrato do MCP).
+        if (std::getenv("ZWHEEL_LLE_EVT_SWEEP")) {
+            for (u32 evt = 0; evt <= 0x30u; ++evt) {
+                const int before = h.draws;
+                call_guest(&h, h.app_hevt, h.p_applet, evt, 0, 0);
+                pump();
+                if (h.draws != before) {
+                    std::printf("    [sweep] evt=0x%03x -> +%d draws (total %d)\n",
+                                evt, h.draws - before, h.draws);
+                }
+            }
+            for (u32 evt = 0x100u; evt <= 0x130u; ++evt) {
+                for (u32 wp : {0u, 23u}) {
+                    const int before = h.draws;
+                    call_guest(&h, h.app_hevt, h.p_applet, evt, wp, 0);
+                    pump();
+                    if (h.draws != before) {
+                        std::printf("    [sweep] evt=0x%03x wp=%u -> +%d draws (total %d)\n",
+                                    evt, wp, h.draws - before, h.draws);
+                    }
+                }
+            }
+        }
+        if (g_verbose) {
+            std::printf("    [timers] registrados=%zu executados=%zu draws=%d textos=%zu\n",
+                        h.timers.size(), fired, h.draws, h.text_drawn.size());
+        }
+
         // VFS do título: os três arquivos de configuração reais de 274755 são
         // abertos entre a criação do applet e o EVT_APP_START.
         {
@@ -1099,9 +1289,52 @@ int main() {
             // reportado, mas o portão exige as duas fontes que sempre ocorrem.
             check(ok_db && ok_ui, "vfs-title", msg);
         }
+
+        // ---- superfície de desenho ----
+        // O applet JÁ conversa com o IDisplay do shell (clip rect), mas nenhuma
+        // chamada de desenho sai dele: o ciclo de pintura do RMUI pertence ao
+        // shell (form ativo -> paint), que este harness ainda não implementa.
+        // A varredura de eventos (ZWHEEL_LLE_EVT_SWEEP) mostra que nenhum
+        // AEEEvent de 0x00..0x30 nem 0x100..0x130 produz desenho, então isso
+        // não é um evento faltando: é o dono do ciclo de pintura.
+        {
+            char msg[220];
+            const u32 idisp_calls = h.call_hist.count(100u + 18u) ? h.call_hist[100u + 18u] : 0u;
+            std::snprintf(msg, sizeof(msg),
+                          "applet usou IDisplay %u vez(es) (clip) e fez %d chamada(s) de desenho",
+                          idisp_calls, h.draws);
+            check(idisp_calls > 0, "display-calls", msg);
+            std::printf("INFO:frame-draws — %d desenho(s), %zu texto(s); ciclo de pintura do "
+                        "form ativo ainda não implementado no harness\n",
+                        h.draws, h.text_drawn.size());
+            if (!h.text_drawn.empty()) {
+                std::string sample;
+                for (size_t i = 0; i < h.text_drawn.size() && i < 6; ++i) {
+                    if (i) sample += " | ";
+                    sample += h.text_drawn[i];
+                }
+                std::printf("     textos: %s\n", sample.c_str());
+            }
+        }
     }
 
-    std::printf("\n%s: totals draws=%d timers=%d gl=%d eventos=%zu\n",
-                g_fails ? "FAIL" : "PASS", h.draws, h.timers, h.gl_calls, h.events.size());
+    if (g_verbose) {
+        std::printf("    [hist] ");
+        for (const auto& kv : h.call_hist) {
+            std::printf("f%u.s%u=%u ", kv.first / 100u, kv.first % 100u, kv.second);
+        }
+        std::printf("\n    [clsids] ");
+        for (size_t i = 0; i < h.clsids_seen.size(); ++i) {
+            std::printf("0x%08x ", h.clsids_seen[i]);
+        }
+        std::printf("\n");
+        for (const auto& t : h.timers) {
+            std::printf("    [timer] ms=%u pfn=0x%08x puser=0x%08x\n", t.ms, t.pfn, t.puser);
+        }
+    }
+
+    std::printf("\n%s: totals draws=%d timers=%zu textos=%zu gl=%d eventos=%zu\n",
+                g_fails ? "FAIL" : "PASS", h.draws, h.timers.size(), h.text_drawn.size(),
+                h.gl_calls, h.events.size());
     return g_fails ? 1 : 0;
 }

@@ -13,7 +13,9 @@ OK:prefsdb          PrefsDB_Init (+0x530b4) == 0 e pISQLMgr != 0
 OK:applet-create    CreateInstance(0x01070798) == 0, pApplet != 0
 OK:events           10 x AEEEvent 0x7b0a entregues ao próprio applet na criação
 OK:app-start        HandleEvent(EVT_APP_START) == 0
-OK:vfs-title        tt_prefs.db e uiconfig.xml abertos pelo VFS do título
+OK:vfs-title        tt_prefs.db, tectoy.cfg e uiconfig.xml abertos pelo VFS do título
+OK:display-calls    o applet usou o IDisplay do shell (SetClipRect/GetClipRect)
+INFO:frame-draws    nenhuma chamada de desenho ainda — ver §6
 ```
 
 ## 1. Cadeia de boot que roda de ponta a ponta
@@ -47,6 +49,11 @@ O rótulo `hybrid/shim-enand` permanece necessário só para o que realmente fal
 | `IDisplay` | 4..7 | `DrawText`/`DrawRect`/`BitBlt`/`Update` (contador de chamadas de desenho) |
 | `IEnv` | 4 / 5 | `ErrMalloc(this, sz, ppOut)`; consulta de contexto devolve bloco com `+0x10 = AppContext` |
 
+Classes OEM do núcleo do firmware instanciadas pelo **construtor real** de `1.1.2_APPS.bin`, sem stub:
+`ZEEBOMCP` (`0x01006c05` → `0x11085cb9`), `ICM` (`0x01011810` → `0x10ca68d1`) e `IConfig` (`0x01001011` → `0x112f2aa9`).
+O `IConfig` é o que faz o applet abrir `tectoy.cfg` e `uiconfig.xml`: antes dele, só `tt_prefs.db` era lido.
+A ordem do `IShell::CreateInstance` no harness passou a ser a do shell real: núcleo (`DISPLAY`/`HEAP`/`FILEMGR`) → módulos de ROM → stub só para o que nenhum módulo implementa.
+
 Dois fatos de ABI que custaram iterações e agora estão travados por mutante:
 
 - **`IFile::Seek` devolve `AEE_SUCCESS` (0), não o novo offset.** Devolver o offset faz `cbIntegrityCheck` do SQLite falhar, `PrefsDB_Init` sair com erro e o applet não completar a criação (mutante `SEEK_RETURNS_OFFSET` → `RED:prefsdb`).
@@ -69,7 +76,15 @@ Dois fatos de ABI que custaram iterações e agora estão travados por mutante:
 
 O terceiro mutante é o argumento contra mockar classes de ROM: sem delegar aos módulos XIP, o applet nem chega a existir.
 
-## 6. Próximos passos naturais
+## 6. Bloqueio atual medido: quem pinta é o shell, não o applet
+
+O applet chega ao estado inicial, conversa com o `IDisplay` do shell (dois `SetClipRect`/`GetClipRect`) e para aí: **zero** chamadas de desenho.
+Não é um evento faltando. A varredura `ZWHEEL_LLE_EVT_SWEEP=1` dispara `HandleEvent` para todo `AEEEvent` de `0x00..0x30` e de `0x100..0x130` (com `wParam` 0 e 23), bombeando os timers entre cada um, e nenhum produz desenho.
+O `HandleEvent` real do applet é `pApplet + 0x18` = `mod_code + 0x6b310`, e ele só reconhece `0x100`, `0x104`, `0x110` e `0x112`; os demais caem no caminho comum.
+Conclusão de engenharia: o ciclo de pintura do RMUI pertence ao **shell** (form ativo → `Draw` → `IDisplay`), que este harness ainda não modela. O próximo passo é descobrir onde o `pApplet` guarda o form raiz e chamar o `Draw` do widget, ou implementar a lista de forms ativos do shell.
+Segunda lacuna identificada: `0x0102fa3e` (fábrica de sinais, `ISignal`) **não** é fornecida por nenhum dos 7 `.mod` de ROM — foi por isso que a delegação falhou e o stub continua. É interface do shell e permanece sem documentação pública.
+
+## 7. Próximos passos naturais
 
 1. Rodar os timers registrados (`IShell::SetTimer`, hoje só contado) e o laço de desenho até a primeira troca de estado de tela.
 2. Ligar `IDisplay::DrawText`/`BitBlt` ao rasterizador para capturar o primeiro frame (o applet já desenha; falta o sink).
