@@ -228,6 +228,11 @@ struct Harness {
     int   clip_x0 = 0, clip_y0 = 0, clip_x1 = kFbW, clip_y1 = kFbH;
     int   frames = 0;
     int   pixels_written = 0;
+
+    // Observação de escritas no objeto do form (para descobrir quem o configura).
+    u32 watch_lo = 0, watch_hi = 0;
+    int watch_hits = 0;
+    int watch_limit = 40;
     std::vector<std::string> opened;      // fase corrente
     std::vector<std::string> opened_all;  // acumulado (todas as fases)
     std::vector<std::string> missed;
@@ -931,6 +936,20 @@ static void hook_mmio_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, 
     uc_mem_write(uc, addr, &v, static_cast<size_t>(size));
 }
 
+// Loga escritas na faixa vigiada (o objeto do form) com PC e offset.
+static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t value, void* ud) {
+    auto* h = static_cast<Harness*>(ud);
+    if (addr < h->watch_lo || addr >= h->watch_hi) return;
+    if (h->watch_hits >= h->watch_limit) return;
+    u32 pc = 0, lr = 0;
+    uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+    uc_reg_read(uc, UC_ARM_REG_LR, &lr);
+    ++h->watch_hits;
+    std::printf("    [form-write] +0x%03x size=%d val=0x%08llx pc=0x%08x lr=0x%08x\n",
+                static_cast<unsigned>(addr - h->watch_lo), size,
+                static_cast<unsigned long long>(value), pc, lr);
+}
+
 static bool hook_mem_unmapped(uc_engine* uc, uc_mem_type, uint64_t addr, int, int64_t, void*) {
     if (g_verbose) {
         u32 pc = 0, lr = 0;
@@ -1324,6 +1343,20 @@ int main() {
         };
         pump();
         {
+            // Instala a vigilância de escritas no form que o applet expõe, para
+            // descobrir se/como ele é configurado (attach de widgets).
+            u32 held_form = 0;
+            if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x24, &held_form, 4);
+            if (held_form) {
+                h.watch_lo = held_form;
+                h.watch_hi = held_form + 0x400u;
+                uc_hook hk_w;
+                uc_hook_add(uc, &hk_w, UC_HOOK_MEM_WRITE,
+                            reinterpret_cast<void*>(hook_mem_write), &h, 1, 0);
+                if (g_verbose) std::printf("    [watch] form 0x%08x..0x%08x\n", h.watch_lo, h.watch_hi);
+            }
+        }
+        {
             struct EvKind { const char* name; u32 evt; u32 wp; };
             const EvKind battery[] = {
                 {"EVT_KEY_PRESS(AVK_SELECT)", 0x101, 23},
@@ -1368,6 +1401,53 @@ int main() {
                 }
             }
         }
+        // Experimento: o HandleEvent de widget de widgets.mod (0x1133eb14) trata
+        // eventos 0x700/0x701/0x702 (desenho/no-op) e 0x100/0x104/0x110/0x112.
+        // Procura esse método na vtable do form e entrega EVT 0x700 — se for o
+        // gatilho de pintura do RMUI, os draws aparecem.
+        if (std::getenv("ZWHEEL_LLE_WIDGET_DRAW")) {
+            u32 held_form = 0;
+            if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x24, &held_form, 4);
+            // Quem tem o HandleEvent de widget de widgets.mod (0x1133eb14) na vtable?
+            int slot = -1;
+            u32 holder = 0;
+            for (const auto& c : h.created) {
+                if (!c.vt) continue;
+                for (int i = 0; i < 64; ++i) {
+                    u32 fn = 0;
+                    if (uc_mem_read(uc, c.vt + static_cast<u32>(i) * 4u, &fn, 4) != UC_ERR_OK) break;
+                    if (fn == 0x1133eb15u && holder == 0) { holder = c.obj; slot = i; }
+                }
+            }
+            std::printf("    [widget-draw] HandleEvent(0x1133eb14) encontrado em obj=0x%08x slot=%d (form=0x%08x)\n",
+                        holder, slot, held_form);
+            // O applet despacha eventos para o objeto em pApplet+0x3580 via slot 6.
+            u32 disp_obj = 0;
+            if (h.p_applet) uc_mem_read(uc, h.p_applet + 0x3580, &disp_obj, 4);
+            std::printf("    [widget-draw] pApplet+0x3580 = 0x%08x\n", disp_obj);
+            if (disp_obj) {
+                u32 vt2 = 0;
+                uc_mem_read(uc, disp_obj, &vt2, 4);
+                u32 hevt = 0;
+                uc_mem_read(uc, vt2 + 24, &hevt, 4);
+                std::printf("    [widget-draw] vtable=0x%08x slot6=0x%08x\n", vt2, hevt);
+                for (u32 evt : {0x700u, 0x701u, 0x702u}) {
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, hevt, disp_obj, evt, 0, 0);
+                    std::printf("    [widget-draw] disp evt=0x%03x rc=0x%08x draws+%d frames=%d\n",
+                                evt, rc, h.draws - before, h.frames);
+                }
+            }
+            if (holder) {
+                for (u32 evt : {0x700u, 0x701u, 0x702u, 0x100u, 0x104u, 0x110u}) {
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, 0x1133eb15u, holder, evt, 0, 0);
+                    std::printf("    [widget-draw] evt=0x%03x rc=0x%08x draws+%d frames=%d\n",
+                                evt, rc, h.draws - before, h.frames);
+                }
+            }
+        }
+
         // Portão form-paint: o desenhista de form de forms.mod (+0x3800, Thumb)
         // executa de ponta a ponta sobre o RootForm criado nativamente — prova
         // de que o caminho de pintura do RMUI é código de ROM rodando em LLE.
