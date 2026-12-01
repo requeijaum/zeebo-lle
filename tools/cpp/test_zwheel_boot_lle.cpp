@@ -376,6 +376,19 @@ static std::string read_utf16(uc_engine* uc, u32 va, int nchars) {
 }
 
 // Pinta um retângulo no framebuffer respeitando o recorte corrente.
+static void dump_fb_ppm(const Harness* h, const char* path) {
+    if (FILE* f = std::fopen(path, "wb")) {
+        std::fprintf(f, "P6\n%d %d\n255\n", Harness::kFbW, Harness::kFbH);
+        for (u16 px : h->fb) {
+            const u8 rgb[3] = {static_cast<u8>(((px >> 11) & 0x1f) * 255 / 31),
+                               static_cast<u8>(((px >> 5) & 0x3f) * 255 / 63),
+                               static_cast<u8>((px & 0x1f) * 255 / 31)};
+            std::fwrite(rgb, 1, 3, f);
+        }
+        std::fclose(f);
+    }
+}
+
 static void fb_fill(Harness* h, int x, int y, int w, int cy, u16 color) {
     int x0 = x, y0 = y, x1 = x + w, y1 = y + cy;
     if (h->clip_active) {
@@ -1251,6 +1264,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             // deslocamento verificado em IShell). Clip = 19/20, DrawText = 5,
             // DrawRect = 6, BitBlt = 7, Update = 8, GetDeviceBitmap = 17.
             if (slot <= 1) { out = 1; break; }
+            if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_FRAME")) {
+                static int upd = 0, nlog = 0;
+                if (raw_slot == 7) ++upd;
+                if (upd >= 3 && upd < 4 && nlog++ < 80)
+                    std::printf("    [frame] raw=%u r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", raw_slot, r1, r2, r3, lr);
+            }
             if ((slot == 5 || slot == 7 || slot == 18 || slot == 19) && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_DISP")) {
                 static int shc[32] = {0};
                 if (shc[slot]++ < 4) std::printf("    [IDisplay s%u] r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", slot, r1, r2, r3, lr);
@@ -1368,10 +1387,16 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (r1) {
                     int16_t rc2[4] = {0, 0, 0, 0};
                     uc_mem_read(uc, r1, rc2, 8);
-                    fb_fill(h, rc2[0], rc2[1], rc2[2], rc2[3], static_cast<u16>(r3 & 0xffffu));
+                    // RGBVAL do BREW = 0xRRGGBBAA; RGB_NONE (0xFFFFFFFF) = sem preenchimento.
+                    if (r3 != 0xFFFFFFFFu) {
+                        const u16 c565 = static_cast<u16>((((r3 >> 24) & 0xffu) >> 3 << 11) |
+                                                          (((r3 >> 16) & 0xffu) >> 2 << 5) |
+                                                          (((r3 >> 8) & 0xffu) >> 3));
+                        fb_fill(h, rc2[0], rc2[1], rc2[2], rc2[3], c565);
+                    }
                     if (g_verbose) {
-                        std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d fill=0x%04x\n",
-                                    rc2[0], rc2[1], rc2[2], rc2[3], r3 & 0xffffu);
+                        std::printf("    [DrawRect] x=%d y=%d cx=%d cy=%d fill=0x%08x frame=0x%08x\n",
+                                    rc2[0], rc2[1], rc2[2], rc2[3], r3, r2);
                     }
                 }
                 out = 0;
@@ -1398,6 +1423,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             }
             if (slot == 8) {   // Update(this, boolean bDefer)
                 ++h->frames;
+                // ZWHEEL_LLE_DUMP_UPDATE=n:caminho grava o framebuffer no n-esimo Update.
+                if (const char* du = std::getenv("ZWHEEL_LLE_DUMP_UPDATE")) {
+                    char* e = nullptr;
+                    const int want = static_cast<int>(std::strtol(du, &e, 10));
+                    if (e && *e == ':' && h->frames == want) dump_fb_ppm(h, e + 1);
+                }
                 out = 0;
                 break;
             }
@@ -3080,7 +3111,7 @@ int main() {
             const u32 tramp_clip = TRAMP_BASE + (fam_base(F_IDISPLAY) + 18u) * 4u;
             call_guest(&h, tramp_clip, IDISP_OBJ, 0, 0, 0);
             const u32 tramp = TRAMP_BASE + (fam_base(F_IDISPLAY) + 5u) * 4u;
-            call_guest(&h, tramp, IDISP_OBJ, rect_va, 0, 0xF800u);
+            call_guest(&h, tramp, IDISP_OBJ, rect_va, 0, 0xFF000000u);   // RGBVAL vermelho
             const u16 got = h.fb[static_cast<size_t>(20) * Harness::kFbW + 10];
             char msg[220];
             std::snprintf(msg, sizeof(msg),

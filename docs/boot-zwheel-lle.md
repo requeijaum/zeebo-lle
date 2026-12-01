@@ -417,7 +417,14 @@ Três defeitos do harness impediam o contêiner raiz dos widgets de pintar:
 
 Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel(s), 269 frame(s) via IDisplay::Update`, `PASS` (`draws=1368 timers=183 eventos=61`). O `.ppm` (`ZWHEEL_LLE_DUMP_PPM=<caminho>`) mostra só o retângulo vermelho do autoteste do sink sobre fundo preto: os desenhos dos widgets são preenchimentos pretos (`r3 = 0`), e nenhum texto/imagem chega ao framebuffer (`textos=0`; `IFont` slot 3 e `IDisplay` `BitBlt` não são chamados). `INFO:canvas` (0 pixels em `0x34000000`) e o framebuffer do harness são buffers diferentes: o primeiro ainda não é alimentado.
 
-## 47. Próximos passos naturais
+## 47. Cor do `DrawRect` e conteúdo dos quadros
+
+- `DrawRect` usa `RGBVAL` do BREW (`0xRRGGBBAA`) e `RGB_NONE = 0xFFFFFFFF` (sem preenchimento). O stub antigo usava `r3 & 0xFFFF` (cor errada). Agora converte para RGB565 (`R>>3<<11 | G>>2<<5 | B>>3`) e ignora `RGB_NONE`; o gate `framebuffer-sink` passa `0xFF000000` (vermelho).
+- `ZWHEEL_LLE_DUMP_UPDATE=n:caminho` grava o framebuffer no n-ésimo `IDisplay::Update`; `ZWHEEL_LLE_DUMP_PPM=caminho` grava o final.
+- Conteúdo medido: os `Update` 1, 2 e 5 mostram a tela **toda branca** (`0xFFFFFF00` em `DrawRect` do contêiner raiz, depois de quatro limpezas pretas por quadro) e o 50 mostra tudo preto; o `.ppm` final é preto com o retângulo vermelho do autoteste. Ou seja, a sequência hoje é fundo branco e depois fundo preto, sem texto nem imagem: o GIF `opening_low.gif` é entregue por `IImage` (slots 0/1/4/5, sem decodificação no harness) e o texto passa por `IDisplay` slot 4 (7 chamadas) sem produzir `textos`.
+- Um quadro (3º `Update`) são: `Update`, `SetClipRect`, consulta do slot 22, quatro `DrawRect` pretos (`0x1133BA2B`), recortes aninhados (`0x1133E801/E815/E975`, `0x11344CDB/E37`) e um `DrawRect` `0xFFFFFF00`.
+
+## 48. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
