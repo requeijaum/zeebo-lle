@@ -1037,6 +1037,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                             : (raw_slot == 4 && r1 < 0x10000000u) ? 5u : raw_slot)
                          : raw_slot;
     if (fam == F_IDISPLAY) ++h->disp_slots[static_cast<int>(raw_slot)];
+    if ((fam == F_IDISPLAY || fam == F_IBITMAP || fam == F_IFONT || fam == F_IIMG) && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_BTFE") &&
+        ((lr >= 0x10A00000u && lr < 0x10A60000u) || (lr >= 0x11300000u && lr < 0x11400000u && fam != F_IDISPLAY))) {
+        static int nb = 0;
+        if (nb++ < 120)
+            std::printf("    [btfe-call] fam=%d slot=%u r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", fam, raw_slot, r1, r2, r3, lr);
+    }
     if (fam == F_IBITMAP) ++h->bmp_slots[static_cast<int>(slot)];
     {   // sentinela: a vtable dos objetos nativos nao pode ser apagada por ninguem
         static bool warned = false;
@@ -1410,10 +1416,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             }
             if (slot == 19) {  // LoadImage(this, path=r1, ...): IImage se o arquivo existe no VFS
                 const std::string raw = read_cstr(uc, r1);
-                // Experimento: ZWHEEL_LLE_FAKE_MIF=1 trata widgets.mif (que nao esta nos dumps) como
+                // SUPOSICAO (padrao): widgets.mif existe no dispositivo e so falta nos dumps; o stub o trata como
+                // imagem vazia. ZWHEEL_LLE_NO_FAKE_MIF=1 mostra o comportamento sem o arquivo. Antes: ZWHEEL_LLE_FAKE_MIF=1 tratava widgets.mif (que nao esta nos dumps) como
                 // imagem vazia, para ver o que a classe de widget faz com ela.
                 const bool has = h->vfs.count(norm_vfs(raw)) != 0 ||
-                                 (std::getenv("ZWHEEL_LLE_FAKE_MIF") && raw == "widgets.mif");
+                                 (!std::getenv("ZWHEEL_LLE_NO_FAKE_MIF") && raw == "widgets.mif");
                 h->opened_all.push_back(raw);
                 if (g_verbose) std::printf("    [LoadImage] '%s' -> %s\n", raw.c_str(), has ? "IImage" : "AUSENTE");
                 if (!has) h->missed.push_back(raw);

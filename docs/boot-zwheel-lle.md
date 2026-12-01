@@ -507,7 +507,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O layout de `AEEImageInfo` no `GetInfo` continua `{cx, cy, nColors, ?, cxFrame}` com `cxFrame` em `+8` (confirmado de novo: a ordem `{cx, cy, cxFrame, nFrames, nColors}` usada no `Notify` deixa a animação em `estado=2`, `quadro=2`, e o boot sem texto; o callback do `Notify` usa outra estrutura).
 - Resultado: `FAKE_MIF=1` e `0` seguem o mesmo fluxo (`estado=3`, `textos=2`); `PASS draws=1546 eventos=57`. O texto longo (432 caracteres) é medido, mas não gera `DrawText`; o título `Z-Pad` sim. Hipótese (não verificada): o texto longo é desenhado pela fonte do btfe (glifos em bitmap por um `IBitmap`/`BrewDC`, depois `BitBlt`), e não pelo `DrawText` do `IDisplay`.
 
-## 61. Próximos passos naturais
+## 61. `widgets.mif` falso passa a ser o padrão
+
+- O boot sem `widgets.mif` termina na mensagem de erro `Não foi possível inicializar.` (seção 48), que o dispositivo real não mostra: o arquivo existe lá (o nome aparece em APPS como `fs:/mif/widgets.mif`) e só falta nos dumps. Por isso o harness agora trata `widgets.mif` como imagem vazia **por padrão** (suposição declarada); `ZWHEEL_LLE_NO_FAKE_MIF=1` reproduz o comportamento sem o arquivo (erro e 12 `[FAULT]` nos callbacks de ouvinte). `ZWHEEL_LLE_FAKE_MIF=1` continua aceito e não faz mais nada.
+- Padrão: `PASS draws=1546 timers=192 textos=2 eventos=57`, 286 `Update`, `Z-Pad` legível sobre a boas-vindas. Os mutantes (`SWAP_HEAP_FILEMGR`, `SEEK_RETURNS_OFFSET`, `NO_XIP_DELEGATION`) continuam vermelhos e `test-clean-hygiene` verde.
+- Rastreador novo: `ZWHEEL_LLE_TRACE_BTFE=1` imprime chamadas ao `IDisplay`/`IBitmap`/`IFont`/`IImage` vindas do btfe e dos widgets. No boot o btfe faz só 3 chamadas ao `IDisplay` (slot 4, `GetDestination`) e nenhuma de desenho: o texto longo não passa pelo btfe nem pelo `DrawText`; os 4 widgets de texto restantes (9, 14, 2 e 432 caracteres) são medidos mas não desenhados (extents de largura ou altura 0 em `SetExtent`).
+
+## 62. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
