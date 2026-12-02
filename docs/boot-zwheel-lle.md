@@ -869,7 +869,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Então, se a palavra em `0x1098885C` (`0x1145CDD0`) é de fato o ponteiro das funções auxiliares do módulo OEM, o carregador do sistema deveria ter copiado a tabela real para `0x1145CDD0`, e o harness não o fez: o `DBGPRINTF` do módulo cairia em um ponteiro nulo (`bx` para `0`). Isso casa com a ordem de grandeza do fault (um endereço derivado de `0x1145CDD0`), mas o desalinhamento de `g` (seção 111) continua sem explicação e a rotação exata não bate, então **não** tratei isso como causa confirmada.
 - Experimento que decide (não feito): copiar `0x10A7440C..+0x200` para `0x1145CDD0` e repetir `OEM_HID=2`; se o monitor avançar além do `DBGPRINTF`, a hipótese está certa e o harness ganha a inicialização que falta para o módulo OEM de entrada.
 
-## 113. Próximos passos naturais
+## 113. Experimento refutado: copiar a tabela de auxiliares não muda o fault
+
+- `ZWHEEL_LLE_OEM_TABLE=1` (com `OEM_HID=2`) copia `0x200` bytes de `AEE_HELPER_TABLE_VA` (`0x10A7440C`) para `0x1145CDD0` antes de chamar `0x107ADE54`. Resultado: **idêntico** (`pc=0x10D55D84`, `r0=0x101145CD`). Faz sentido: o Unicorn faz a leitura desalinhada de `0x1098885D` sem rotação (bytes `CD 45 11` + o primeiro byte `10` da palavra seguinte = `0x101145CD`), então `r0` nunca vira `0x1145CDD0` e a tabela copiada não é consultada.
+- Isso também mostra que **`g` ímpar não é um endereço de global real**: no ARM926 a leitura desalinhada giraria a palavra (`0xD01145CD`), outro lixo. Ou seja, o literal `0xFFC32AE9` em `0x10D55F90` não vale o que o harness vê. A hipótese que sobra é que o carregador do sistema corrige (relocação) esses literais ao carregar o módulo OEM: `APPS.bin` não tem seções nem relocações (`readelf -S/-r` vazios), então qualquer correção estaria em uma tabela própria do firmware, que não localizei.
+- Hipótese anterior (tabela zerada em `0x1145CDD0` como causa) está, portanto, **refutada** como causa do fault; a seção 112 vale só pelo dado medido (a região está zerada).
+- Estado: a frente "OEM sem injeção" depende de entender e aplicar a relocação de literais do módulo OEM carregado pelo sistema. Sem esse dado, cada novo auxiliar do OEM que eu chamar à mão vai tropeçar no mesmo padrão. Fica registrado como bloqueio de conhecimento, não de código.
+
+## 114. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

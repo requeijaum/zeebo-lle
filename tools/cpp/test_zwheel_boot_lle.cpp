@@ -3342,6 +3342,11 @@ int main() {
                         first = cell;
                     }
                     uc_mem_write(uc, octx, &first, 4);
+                    if (std::getenv("ZWHEEL_LLE_OEM_TABLE")) {   // experimento: copia AEEHelperFuncs (0x10A7440C) para o alvo 0x1145CDD0
+                        std::vector<u8> tbl(0x200);
+                        uc_mem_read(uc, AEE_HELPER_TABLE_VA, tbl.data(), tbl.size());
+                        uc_mem_write(uc, 0x1145cdd0u, tbl.data(), tbl.size());
+                    }
                     const u32 rc = call_guest(&h, 0x107ade54u, octx, 0, 0, 0);
                     std::printf("    [oem-hid] 0x107ADE54(ctx 0x%08x) rc=0x%08x callback=0x%08x ctx=0x%08x\n", octx, rc, g_oem_cb, g_oem_ctx);
                     if (g_oem_cb) {
