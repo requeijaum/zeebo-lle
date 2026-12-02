@@ -748,7 +748,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Prova do mecanismo: `ZWHEEL_LLE_DIALOG=act` chama `0x16064A70(0x30026A60, dlg)` à mão: os flags passam de `0x0` para `0x3` (a função falha mais adiante em `0x16064B48`, lendo `[0+...]`, depois de gravar os bits) e o tratador do diálogo passa a devolver `rc=1` ("tratado") para `0xE064` e `0xE020`, ou seja, **consome qualquer tecla** como previsto na seção 94. A tela não muda (`draws+0`): consumir a tecla não fecha a mensagem; o fechamento deve ser feito por quem trata a tecla seguinte (o ramo `[ctx+0x14]`) ou por um evento posterior.
 - Falta: quem deveria chamar `0x16064A70` para este diálogo (nenhum dos oito chamadores executa), e o que o tratador seguinte faz com `0xE064`.
 
-## 96. Próximos passos naturais
+## 96. O construtor do diálogo (`0x16041C40`) não usa o caminho "modal"
+
+- Os oito chamadores de `0x16064A70` (seção 95) não têm chamador estático (`bl`): são entradas de vtable, então o ativador do diálogo não está nessa lista.
+- `0x16041C40` (lido por inteiro): registra o tratador `0x16041A6C` no widget de `+0x64` do `[r4+0x38]` (`vtbl[3](widget, r4+0x20)` com `[r4+0x28]` = tratador, `[r4+0x2C]` = r4); registra o ouvinte de notificações `0x1604194C` em `[r4+0xC]` (`vtbl[4]`, descritor em `+0x14`, contexto `+0x18`, retorno de chamada `+0x1C`); e, no fim, escolhe **como mostrar** o diálogo pelos bits do parâmetro de estilo: `0x4000000` desligado = não mostra; ligado com `0x1000000` = modal por `0x16064E20(ui, ...)`, que é quem liga os bits de `pApplet+0x2138`; ligado sem `0x1000000` = `AddForm` simples (`[r4+8]->vtbl[5](...,1)`).
+- Medido com `ZWHEEL_LLE_HITPC`: depois de `0x7B03` o construtor chega a `0x16011998`, `0x1603DC24`, `0x16041944`, `0x160702FC` e **retorna** em `0x16041C28`, mas `0x16064E20`, `0x160419C4` e `0x16041E8C` não executam: o estilo usado por `0x1607395C` para as mensagens `0x5ED`/`0x5EE` **não** liga o bit modal, ou o valor devolvido (byte baixo) é `0`; não separei os dois casos.
+- Então: a mensagem de "controle conectado" é adicionada como formulário comum, não modal. Teclas não são consumidas (bit desligado) e o botão `1` precisa chegar ao widget que o trata (ouvinte `0x1604194C`) pelo caminho normal de foco, que o harness ainda não reproduz.
+- Falta: ler o valor de estilo que `0x1607395C` passa (`[pc,#0xfc]` na seção 82) e se o bit `0x1000000`/`0x4000000` está ligado.
+
+## 97. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
