@@ -3433,6 +3433,24 @@ int main() {
                         const u32 rc2 = call_guest(&h, g_oem_cb, g_oem_ctx, 0, 0, 0);
                         pump();
                         std::printf("    [oem-hid] monitor rc=0x%08x draws+%d\n", rc2, h.draws - before);
+                        if (const char* ok = std::getenv("ZWHEEL_LLE_OEM_KEYS")) {   // teclas "0xE064,0xE021,.." ao dialogo criado pelo caminho real (0x7B03)
+                            u32 dlg = 0, dw[6] = {0};
+                            uc_mem_read(uc, h.p_applet + 0x33ECu, &dlg, 4);
+                            if (dlg) uc_mem_read(uc, dlg, dw, sizeof(dw));
+                            std::printf("    [oem-keys] dialogo=0x%08x tratador=0x%08x ctx=0x%08x\n", dlg, dw[3], dw[4]);
+                            for (const char* q = ok; *q;) {
+                                char* en = nullptr;
+                                const u32 k = static_cast<u32>(std::strtoul(q, &en, 0));
+                                if (en == q) break;
+                                q = (*en == ',') ? en + 1 : en;
+                                if (!dlg) continue;
+                                const u32 rc3 = call_guest(&h, dw[3], dw[4], 0x100u, k, 0);
+                                pump();
+                                u32 now = 0;
+                                uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);
+                                std::printf("    [oem-keys] AVK 0x%04x rc=%u dialogo agora=0x%08x\n", k, rc3, now);
+                            }
+                        }
                     }
                 }
                 if (const char* pk = std::getenv("ZWHEEL_LLE_PEEK")) {   // ZWHEEL_LLE_PEEK=0xA,0xB: 4 palavras de cada endereco do guest

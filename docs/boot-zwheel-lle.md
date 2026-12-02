@@ -902,7 +902,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Conclusão: o botão "1" da mensagem `0x5EE` não chega por este caminho. Os botões digitais do Z-Pad chegam ao applet como teclas comuns entregues pelo sistema (`EVT_KEY`/`AVK_*`), no mesmo canal do teclado, portanto fora do `IHID`. Isso casa com o resultado das seções 92 e 120 (teclas `0xE064`, `0xE020`, `0xE021` entregues direto ao applet com `rc=0`): o `tectoy` só reage às setas analógicas via HID e deixa o resto da tela para o tratador de teclas do diálogo.
 - O que isso fecha: não há "campo de botões" a decodificar no relatório. O que continua em aberto é qual tecla comum fecha o diálogo `0x5EE` e por qual tratador, ou seja, a pergunta da seção 94 (`0x16041A6C` testa o bit 0 de `[[ctx]+0x2138]`), não o HID.
 
-## 117. Próximos passos naturais
+## 117. Teclas no diálogo criado pelo caminho real (0x7B03 do monitor OEM)
+
+- `ZWHEEL_LLE_OEM_KEYS="0xE064,0xE021,..."` (com a cadeia da seção 114) entrega `EVT_KEY` ao tratador do diálogo que o **monitor OEM** abriu, em vez de um diálogo montado à mão. Resultado: o diálogo existe em `[pApplet+0x33EC]=0x301B6F08`, tratador `0x16041A6C`, ctx `0x301B6EA8` (os mesmos papéis da seção 93), e as teclas dão `0xE064 rc=0`, `0xE021 rc=0`, `0xE020 rc=0`, **`0xE030 rc=1`**, `0xE035 rc=0`, `0xE031 rc=0`. O ponteiro do diálogo não muda em nenhuma delas.
+- Ou seja, o diálogo nascido do caminho real se comporta igual ao fabricado nas seções 92 a 94: só CLR (`0xE030`) e a notificação de comando `0x801/0x5064` (seção 94) são tratadas. "Ponteiro inalterado" não prova que o diálogo continua aberto (não sei se o applet zera `[+0x33EC]` ao fechar), então não conclui "não fecha": só que nenhuma dessas teclas muda o estado visível pelo ponteiro.
+- Fica registrado o que **não** foi feito: entregar o `1` como o sistema o entregaria (tecla do teclado, pelo RootForm com o diálogo no topo do foco) e conferir o quadro. A seção 94 mostrou que o diálogo é formulário comum e não modal, então a tecla segue a cadeia de foco normal; replicar isso exige a cadeia de foco do RootForm do harness, que a bancada não reproduz.
+
+## 118. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
