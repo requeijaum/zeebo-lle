@@ -719,7 +719,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O "formulário `0x5EE`" das seções 82 e 83 é, então, uma tela de mensagem montada por `0x1607395C(applet, id)`, não a página de instruções; as seções 81 a 83 chamavam-na de "mesma página do Z-Pad" por causa da arte de fundo compartilhada.
 - Medido: `0xE064` (e também `0xE031`/`0xE032`/`0xE035`) entregue ao applet depois de `0x7B03` devolve `rc=0` e `draws+0`; a mensagem não fecha. O botão `1` provavelmente é tratado por um tratador do formulário da mensagem que o harness não alcança (a entrega de tecla ao applet não chega a ele) ou por outro código AVK. Testados depois de `0x7B03`: `0xE020` e `0xE021` (`AVK_0`/`AVK_1`) também dão `rc=0` e `draws+0`. Como o `switch` do applet só conhece `0..3, 8, 0x110, 0x400, 0x4EC` e a faixa `0x7Bxx`, as teclas não são tratadas no `HandleEvent` do applet: o caminho é o RootForm/foco (a entrega de tecla a esse caminho depois de `0x7B03` ainda não foi feita).
 
-## 92. Próximos passos naturais
+## 92. A mensagem de "controle conectado" não reage a tecla nenhuma no RootForm
+
+- `ZWHEEL_LLE_KEY_ROOT=1` já roda **depois** de `ZWHEEL_LLE_EXTRA_EVENTS`, então a combinação `EXTRA_EVENTS=0x7b03:0` + `KEY_ROOT=1` (com `VCLOCK=5000`, `VCLOCK_MAX=8000`, ~1 min) entrega as teclas ao RootForm com a mensagem montada: `0xE020`/`0xE021` (`AVK_0`/`AVK_1`), setas, SELECT e `0xE064` dão `rc=0` sem desenhar; só `0xE030` (CLR) dá `rc=1`.
+- O formulário novo (`0x30041038`, o que recebeu `SetExtent` 640x480 depois de `0x7B03`) também devolve `rc=0` e `draws+0` para as mesmas teclas por `ZWHEEL_LLE_KEY_WIDGET=0x30041038`.
+- Conclusão provisória: nenhum ponto de entrada de tecla alcançável pelo harness fecha a mensagem. Como o aparelho entrega a tecla ao tratador **registrado** pelo código da mensagem (a lista de tratadores da seção 77, `fn(ctx, EVT_KEY, AVK, 0)`), o próximo passo é capturar o registro desse tratador depois de `0x7B03` com `ZWHEEL_LLE_TRACE_REG=1` e chamá-lo diretamente com `ZWHEEL_LLE_KEY_FN`, em vez de procurar o ponto de entrada por tentativa.
+
+## 93. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
