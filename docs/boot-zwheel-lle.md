@@ -658,7 +658,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - A tela vista no `Update` 54 (fundo de fumaça + logotipo) é o formulário `0x5EE`/`0x5ED` construído a partir do recurso; as posições absurdas do `Update` 55 vêm de widgets desse formulário sem `SetExtent` (layout por contêiner).
 - Falta: descobrir o que o recurso `0x5ED`/`0x5EE` descreve (em `tectoy_pt.brf`/`tectoyli.brf`: ids 1517/1518 decimais) e o que é `0x7B02`; entregar `SetExtent` 640x480 ao formulário novo; e verificar, nessa tela, a resposta às teclas.
 
-## 83. Próximos passos naturais
+## 83. `0x7B03` reconstrói a mesma página do Z-Pad; as teclas seguem sem efeito
+
+- `0x7B02` só mexe em bits de estado (`app+0x3610`, bit `0x200000`) e chama um método do IShell (`[applet+0xC]`, slot 5); não troca de tela.
+- Com `ZWHEEL_LLE_TRACE_STYLE=1`, depois de `0x7B03` o harness mostra o novo formulário recebendo `SetExtent` **640x480** (`[container-setextent] this=0x30041038`), o painel 576x313, a imagem 282x269 e o texto 218x286/218x644: é a **mesma página do Z-Pad** das seções 59 a 70, reconstruída por demanda (`0x1607395C(applet, 0x5EE)`). Portanto o `SetExtent` do formulário novo **não falta**; o `[add-child]` com extent `288594601x288625049` do filho `0x302FCA4C` é leitura do rastreador num ponteiro de interface interno (o valor `0x11351 7A9` é um ponteiro de código), não um widget sem tamanho.
+- O `DrawFrame` do PNG 282x269 do `Update` 55 em `(788598284, 16781345)` continua sem explicação: a origem desses dois valores é lixo de um campo de posição que o widget de imagem leu antes de o pai posicioná-lo.
+- Com essa página interativa construída, `EVT_KEY` com `0xE031`, `0xE032` (setas) devolve `rc=0` e não desenha nada, igual à versão de ociosidade (seção 78: o tratador do formulário só responde `1` a qualquer tecla quando recebe o evento certo). `0xE035` (SELECT) depois de `0x7B03` com `VCLOCK=5000` **não terminou em 300 s** (execução abortada pelo `timeout`): é um possível laço infinito/lentidão a investigar, e por isso essa combinação não deve entrar em gate.
+- Falta: investigar o laço do SELECT (`ZWHEEL_LLE_VERBOSE=1` com `timeout` curto, olhando os últimos PCs), e a origem da posição lixo do PNG 282x269.
+
+## 84. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
