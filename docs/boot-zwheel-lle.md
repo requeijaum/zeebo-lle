@@ -679,7 +679,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O harness trata o `-2` como "ignorar" e segue, então os `FAULT` são ruído; mas o gate `oem-ctor` também vira `rc=0xFFFFFFFE` depois dessa sequência, o que indica que a pilha/estado do Unicorn fica sujo após falhas em cascata. Não confirmei que a causa é a mesma.
 - Correção prevista (não feita): gravar o endereço do `AEECallback` ao enfileirar, apontar `pfnCancel` para um endereço de stub do harness reconhecido no hook de código e, quando o guest chamar `CALLBACK_Cancel`, retirar a entrada de `resume_q`/`timers`. Isso é pré-requisito para trocar de formulário sem lixo e, portanto, para navegar entre telas.
 
-## 86. Próximos passos naturais
+## 86. Retratação da seção 85: não é `CALLBACK_Cancel`
+
+- Implementei o cancelamento (endereço do `AEECallback` guardado ao enfileirar, `pfnCancel` apontando para um stub do harness, remoção de `resume_q`/`timers` quando o guest o chama) e medi: o gate padrão continuou `PASS draws=1574 timers=197 textos=24 eventos=57`, mas **o stub nunca foi chamado** (`ZWHEEL_LLE_TRACE_CB_CANCEL` imprimiu 0 linhas) e os `[FAULT]` depois de `0x7B03` continuaram (179). A hipótese da seção 85 estava errada; a alteração foi descartada (`git checkout`) por não ter efeito comprovado.
+- O que o log mostra de fato: o listener do display é `{pNext, pfnCancel, pfnNotify=0x11354159, pNotifyData=widget}` (campos em `+0/+4/+8/+C`) e o callback lê `[widget+0x104]` (o `IDisplay` do widget) em `0x11354190`, que é `0`. Os widgets que falham (`0x302FCBA0`, `0x3030B330`) pertencem ao formulário **novo** (aparecem nos `[set-extent]` logo após `0x7B03`), não ao anterior. Ou seja: o widget registra o ouvinte antes de receber o `IDisplay`, e o harness entrega o callback antes de o pai atribuí-lo. É o mesmo mecanismo dos 12 `[FAULT]` da seção 60 (aí o motivo era o `widgets.mif`), agora com mais widgets.
+- Falta: ver quando `[widget+0x104]` é escrito (observador de escrita em `0x302FCBA0+0x104`) e adiar a entrega do callback até lá (ou entregá-lo só depois do `Draw`).
+
+## 87. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
