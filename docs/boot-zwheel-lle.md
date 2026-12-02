@@ -920,7 +920,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Ainda assim o destrutor `0x160419C4` não executa depois de `0xE030`, então o evento que o ramo `0x10426558` entrega ao diálogo não o fecha por si só; o que fecha precisa de outro passo que não identifiquei (um comando `0x801` com o par `0x506A`/`0x506B`, que são as constantes ao lado de CLR, é o candidato mais próximo; não testei esses valores).
 - Resposta parcial à pergunta do "pressione 1": o diálogo **não** tem o `1` como tecla de fechar (`[dlg+0x28]=0`); o `1` deveria ser tratado antes, pelo applet/RootForm, o que não acontece nas teclas testadas.
 
-## 120. Próximos passos naturais
+## 120. `EVT 0x800` no diálogo é consulta de propriedade, não comando
+
+- `ZWHEEL_LLE_OEM_CMDS="0x506A,0x506B,..."` (com a cadeia da seção 114) entrega `EVT 0x800` ao tratador do diálogo real com `wp` = id e `dwp` = ponteiro de um buffer zerado. Com `dwp` pequeno (`0` ou `1`) o tratador do firmware escreve em `[dwp]` e dá `UC_ERR_WRITE_UNMAPPED` (`0x1042662A`, `0x1042663A`, `0x1042664A`), o que mostra que `dwp` é ponteiro de saída: esse evento **consulta** propriedades (a leitura anterior de `0x801/0x5064` como "comando" da seção 94 precisa ser relida com essa chave).
+- Medido: `0x506A` e `0x506B` voltam `rc=1`, saída `0`; `0x507B` e `0x5064` voltam `rc=1` com saída `1` (o diálogo declara essas duas propriedades ligadas). O destrutor `0x160419C4` não executa em nenhum caso.
+- Estado: nenhuma tecla (`0xE020`, `0xE021`, `0xE030`, `0xE035`, `0xE064`) nem consulta fecha o diálogo na bancada. Se o fechamento depender do `1` do Z-Pad, a entrega dele não passa por nenhum caminho que a bancada alimenta, ou o diálogo só fecha por uma ação do próprio applet (por exemplo ao receber `0x7B04`/novo `0x7B03`, que não testei com o diálogo aberto).
+
+## 121. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

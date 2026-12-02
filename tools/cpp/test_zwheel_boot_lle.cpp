@@ -3438,6 +3438,23 @@ int main() {
                             uc_mem_read(uc, h.p_applet + 0x33ECu, &dlg, 4);
                             if (dlg) uc_mem_read(uc, dlg, dw, sizeof(dw));
                             std::printf("    [oem-keys] dialogo=0x%08x tratador=0x%08x ctx=0x%08x\n", dlg, dw[3], dw[4]);
+                            if (const char* oc = std::getenv("ZWHEEL_LLE_OEM_CMDS")) {   // "0x506A,0x506B": EVT_COMMAND (0x800) com cada wp, dwp 0 e 1
+                                for (const char* q = oc; *q && dlg;) {
+                                    char* en = nullptr;
+                                    const u32 wp = static_cast<u32>(std::strtoul(q, &en, 0));
+                                    if (en == q) break;
+                                    q = (*en == ',') ? en + 1 : en;
+                                    // No firmware o EVT 0x800 usa dwp como ponteiro de saida (escreve em [dwp]); passa um buffer zerado.
+                                    const u32 ob = alloc_heap(&h, 64u);
+                                    const u32 z16[16] = {0};
+                                    uc_mem_write(uc, ob, z16, sizeof(z16));
+                                    const u32 rc4 = call_guest(&h, dw[3], dw[4], 0x800u, wp, ob);
+                                    pump();
+                                    u32 ov[4] = {0};
+                                    uc_mem_read(uc, ob, ov, sizeof(ov));
+                                    std::printf("    [oem-cmd] evt 0x800 wp=0x%04x rc=%u saida=%08x %08x %08x %08x\n", wp, rc4, ov[0], ov[1], ov[2], ov[3]);
+                                }
+                            }
                             u32 fl = 0;
                             uc_mem_read(uc, h.p_applet + 0x2138u, &fl, 4);
                             std::printf("    [oem-keys] [pApplet+0x2138]=0x%08x\n", fl);
