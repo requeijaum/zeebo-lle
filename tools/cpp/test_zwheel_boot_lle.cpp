@@ -3471,6 +3471,10 @@ int main() {
                                     std::printf("    [oem-cmd] evt 0x800 wp=0x%04x rc=%u saida=%08x %08x %08x %08x\n", wp, rc4, ov[0], ov[1], ov[2], ov[3]);
                                 }
                             }
+                            if (const char* dk = std::getenv("ZWHEEL_LLE_OEM_DLG_KEY"); dk && dlg) {   // experimento: [dlg+0x28] (u16) = tecla de fechar
+                                const uint16_t kv = static_cast<uint16_t>(std::strtoul(dk, nullptr, 0));
+                                uc_mem_write(uc, dlg + 0x28u, &kv, 2);
+                            }
                             if (const char* kr = std::getenv("ZWHEEL_LLE_OEM_KEYS_ROOT")) {   // teclas "0xE030,.." pelo formulario raiz do applet ([pApplet+0x24], vtbl[3])
                                 u32 root = 0, rvt = 0, rhe = 0;
                                 uc_mem_read(uc, h.p_applet + 0x24u, &root, 4);
