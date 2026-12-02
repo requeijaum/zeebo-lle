@@ -815,7 +815,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `0x7B0A` tem uso diferente: em `0x160785A4` é o argumento de uma consulta ao shell (`shell->vtbl[0x54/4](shell, 0, 0x7B0A, ...)`), uma propriedade, não um evento enviado.
 - O `tectoy` só envia teclas ao RootForm pelo `0x16034A30`/`0x16034964` (analógico → `0x10..0x13`, seção 103). Logo `0x7B02..0x7B04` são eventos de sistema (OEM) entregues ao `HandleEvent` do applet, como a seção 82 já sugeria; o harness só os produz via `EXTRA_EVENTS`. Para ver esses eventos nascerem é preciso olhar o lado do firmware (`APPS.bin`, módulo OEM): procurar quem chama `ISHELL_SendEvent`/`PostEvent` com `0x7B03`/`0x7B04` e em que condição (provavelmente o gerenciador de entrada quando o `IHID` abre/fecha um dispositivo).
 
-## 105. Próximos passos naturais
+## 105. Quem envia `0x7B03`/`0x7B04`: o monitor de dispositivos do módulo OEM (`0x10CA9C90`)
+
+- Varredura do `1.1.2_APPS.bin` por `0x7B03` e `0x7B04` (palavra de 32 bits): `0x7B03` em `0xA0B88` e `0xCAA0D4`; `0x7B04` em `0xA0B74` e `0xCAA0B0` (endereço guest = offset + `0x10000000`). Os literais de `0xCAA0xx` são referenciados por código ARM em `0x10CA9FB0` (`0x7B03`) e `0x10CA9E00`/`0x10CA9EC0` (`0x7B04`); os de `0xA0Bxx` ficam em código Thumb que não analisei.
+- O contexto de `0x10CA9FB0` (função `0x10CA9C90(ctx)`, ARM): consulta `obj = 0x108D2F58(ctx[0])`; chama `obj->vtbl[5](obj, &a, &b, &c)` (o mesmo "próximo evento" que o `tectoy` usa no `IHID`, seção 100); enumera os dispositivos com `0x10C91D08(ctx[0], &lista, &contagem)` (uma lista de ids e uma contagem); compara a lista atual com a anterior (`[ctx+8]`) e, para cada dispositivo **novo**, faz `shell->vtbl[21](shell, 3, id_da_app, 0x7B03, 0, item)` (a mesma chamada `vtbl+0x54` do `PostEvent`/`SendEvent`, seção 104), e para cada dispositivo **removido** o mesmo com `0x7B04`. Isso casa com "conectado"/"desconectado" da seção 91.
+- Hipótese forte, ainda não medida: `0x7B03` é o aviso "controle novo na lista" do monitor OEM, e o `tectoy` só o recebe.
+- Medido: nenhum de `0x10CA9C90`, `0x108D2F58`, `0x10C91D08`, `0x10CA9FB0`, `0x10CA9E00` executa no boot do harness (`ZWHEEL_LLE_HITPC`), e `0x10CA9C90` não tem `bl` nem ponteiro direto em `APPS.bin`: é chamada por um mecanismo indireto (sinal/callback registrado pelo módulo OEM) que ainda não localizei.
+- Próximo passo: achar quem registra `0x10CA9C90` (procurar o endereço relativo em literais `pc` e a criação do sinal do módulo OEM) e o que a faz disparar; é o mesmo ponto em que o `ICM` ctor (seção 88) falha, então a cadeia OEM inteira provavelmente só liga depois que o `ICM` existir.
+
+## 106. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
