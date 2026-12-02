@@ -144,6 +144,7 @@ static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
 static constexpr u32 IFILE_VT   = 0x2f003800u;
 static constexpr u32 IGL_OBJ    = 0x2f003900u, IGL_VT    = 0x2f001a00u;
 static constexpr u32 IEGL_OBJ   = 0x2f003b00u, IEGL_VT   = 0x2f001c00u;
+static constexpr u32 IDEV_OBJ   = 0x2f007200u, IDEV_VT   = 0x2f007300u;   // dispositivo HID aberto pelo IHID (ZWHEEL_LLE_HID_EVENT)
 static constexpr u32 IHID_OBJ   = 0x2f007000u, IHID_VT   = 0x2f007100u;   // IHID (0x0106C411): so rastreia
 static constexpr u32 IMED_OBJ   = 0x2f004200u, IMED_VT   = 0x2f004300u;   // IMedia (audio): hardware, nao emulado
 static constexpr u32 IIMG_OBJ   = 0x2f003f00u, IIMG_VT   = 0x2f004000u;   // IImage (GIF de abertura)
@@ -170,7 +171,7 @@ static constexpr u32 MOD_CODE = 0x16000200u;  // + 0x200 = AEEMod_Load real
 enum Fam : int {
     F_ISHELL = 0, F_IDISPLAY, F_IFILEMGR, F_IFONT, F_IENV, F_IBITMAP,
     F_ISCB, F_ISIG, F_IHEAP, F_IFILE, F_IHIST, F_IGL, F_IEGL,
-    F_IIMG = 14, F_IMED = 15, F_IHID = 16   // base 14*64 = 896: logo depois de IGL/IEGL
+    F_IIMG = 14, F_IMED = 15, F_IHID = 16, F_IDEV = 17   // base 14*64 = 896: logo depois de IGL/IEGL
 };
 static constexpr u32 kStride = 64u;
 static constexpr u32 kGlSize = 96u;
@@ -196,6 +197,7 @@ static u32 fam_vtbl(int fam) {
         case F_IIMG:    return IIMG_VT;
         case F_IMED:    return IMED_VT;
         case F_IHID:    return IHID_VT;
+        case F_IDEV:    return IDEV_VT;
         default:        return 0;
     }
 }
@@ -1304,7 +1306,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     }
 
     // ---------------- Objetos de plataforma ----------------
-    if (pc < TRAMP_BASE || pc >= TRAMP_BASE + 4608u) return;   // 1152 trampolins (a familia IHID comeca em 1024)
+    if (pc < TRAMP_BASE || pc >= TRAMP_BASE + 4864u) return;   // 1216 trampolins (IHID comeca em 1024, IDEV em 1088)
     const u32 idx = (pc - TRAMP_BASE) / 4u;
 
     if (idx >= fam_base(F_IEGL) && idx < fam_base(F_IEGL) + kGlSize) {
@@ -2153,6 +2155,19 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 }
                 break;
             }
+            if (slot == 3 && std::getenv("ZWHEEL_LLE_HID_EVENT")) {   // OpenDevice(this, id, &pDev): devolve o dispositivo
+                poke(r2, IDEV_OBJ);
+                out = 0;
+                break;
+            }
+            if (slot == 4 && lr == 0x16084b2cu && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
+                // 0x16084B28: GetDeviceInfo(this, id, &info), info de 12 bytes: u16 pid em +4 e u16 vid em +6; o tectoy
+                // classifica (vid 0x0583/pid 0xA009 = tipo 1, 0x0E8F/3 = tipo 2, 0x1A5C/0x3033 = tipo 3).
+                const u8 info[12] = {0, 0, 0, 0, 0x09, 0xA0, 0x83, 0x05, 0, 0, 0, 0};
+                uc_mem_write(uc, r2, info, sizeof(info));
+                out = 0;
+                break;
+            }
             if (slot == 4 && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
                 // slot 4 do IHID (lido no callback 0x1601E968..): GetEvent(this, id, &ev). ev[0]=tipo 0x0106C3FD,
                 // ev[+0xC]=indicador (ZWHEEL_LLE_HID_EVENT=1 conectado, 0 desconectado), ev[+0x10]=id do dispositivo.
@@ -2162,6 +2177,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 std::printf("    [IHID] GetEvent id=%u -> tipo 0x0106C3FD conectado=%u\n", r1, conectado);
             }
             out = 0;
+            break;
+        }
+        case F_IDEV: {
+            // Dispositivo HID aberto (IHID slot 3): slots 0/1 de refcount e SUCCESS nos demais; so rastreia.
+            if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_HID"))
+                std::printf("    [IDEV] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
+            out = (slot <= 1) ? 1 : 0;
             break;
         }
         case F_IMED: {
@@ -2757,7 +2779,7 @@ int main() {
             {IFONT_OBJ, IFONT_VT},   {IENV_OBJ, IENV_VT},   {IBMP_OBJ, IBMP_VT},
             {IHEAP_OBJ, IHEAP_VT},   {ISCB_OBJ, ISCB_VT},   {ISIG_OBJ, ISIG_VT},
             {IGL_OBJ, IGL_VT},       {IEGL_OBJ, IEGL_VT},   {IHIST_OBJ, IHIST_VT},
-            {IIMG_OBJ, IIMG_VT},     {IMED_OBJ, IMED_VT},     {IHID_OBJ, IHID_VT},
+            {IIMG_OBJ, IIMG_VT},     {IMED_OBJ, IMED_VT},     {IHID_OBJ, IHID_VT},   {IDEV_OBJ, IDEV_VT},
         };
         for (const auto& o : objs) uc_mem_write(uc, o.obj, &o.vt, 4);
         // O bitmap do dispositivo aponta para o canvas: +0x08 e onde o codigo do
@@ -2769,7 +2791,7 @@ int main() {
         uc_mem_write(uc, APPCTX_OBJ + 0x14, &disp, 4);
 
         const u32 bx_lr = 0xe12fff1eu;
-        for (u32 i = 0; i < 1152u; ++i) uc_mem_write(uc, TRAMP_BASE + i * 4u, &bx_lr, 4);
+        for (u32 i = 0; i < 1216u; ++i) uc_mem_write(uc, TRAMP_BASE + i * 4u, &bx_lr, 4);
 
         auto fill = [&](int fam, u32 vt, u32 nslots) {
             for (u32 s = 0; s < nslots; ++s) {
@@ -2792,6 +2814,7 @@ int main() {
         fill(F_IIMG, IIMG_VT, 64);
         fill(F_IMED, IMED_VT, 64);
         fill(F_IHID, IHID_VT, 64);
+        fill(F_IDEV, IDEV_VT, 64);
         // Tabelas de lock do kernel (APPS 0x1145B520/0x1145B524): o firmware as aloca no
         // boot do SO, que o harness nao executa. A funcao de lock em 0x1112FBD8 (id 0..7)
         // desreferencia os dois ponteiros; com NULL ela escrevia em memoria nao mapeada.

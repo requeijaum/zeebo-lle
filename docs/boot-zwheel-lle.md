@@ -794,7 +794,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Efeito medido: com `HID_EVENT=1` o callback chama `0x16087528` (sem falha, `draws+0`, nenhum `0x1607395C`); com `HID_EVENT=0` chama `0x16084A10`, que cria **outro** sinal de HID (callback `0x16034C30`, `ctx 0x300D4960`) e falha dentro dele (`rc=0xFFFFFFFE`). Então a ordem das duas funções na seção 100 estava invertida em relação ao que eu supus pelo nome: `ev[+0xC] != 0` vai para `0x16087528` e `== 0` para `0x16084A10`, que abre o dispositivo (cria o segundo sinal).
 - Nenhum dos dois caminhos chama `0x1607395C`, então a mensagem "controle conectado" (`0x7B03`) não nasce do `DeviceConnectCB`: o `0x7B03`/`0x7B04` vem de outra parte (provavelmente do próprio sinal do dispositivo aberto, `0x16034C30`).
 
-## 102. Próximos passos naturais
+## 102. Abrir o dispositivo: o `tectoy` classifica o controle pelo `vid`/`pid` e lê dois descritores
+
+- `0x16084A10(this, id)` (o ramo `ev[+0xC] == 0` do `DeviceConnectCB`) procura uma entrada livre (13 palavras de 32 bytes por dispositivo, a partir de `this+0x10`) e faz, em ordem: `IHID->vtbl[3](hid, id, &entrada+0x10)` = **OpenDevice** (devolve em `entrada+0x10` o objeto do dispositivo); `0x1602FC30(this+8, 0x16034C30, &entrada+0x10, 0, &entrada+0x30)` = cria um segundo sinal, desta vez por dispositivo, e `dispositivo->vtbl[14](dispositivo, id_do_sinal)` o liga; `IHID->vtbl[4](hid, id, &info)` = **GetDeviceInfo** (info de 12 bytes: `u16 pid` em `+4`, `u16 vid` em `+6`); e `dispositivo->vtbl[11](.., this+0x8C)` e `vtbl[12](.., this+0xF0)` (dois descritores, provavelmente de relatório).
+- A classificação (`0x16084B34..0x16084B98`): `vid 0x0583/pid 0xA009` → tipo 1, `0x0E8F/3` → tipo 2, `0x1A5C/0x3033` → tipo 3, qualquer outro → 0. Esses três pares de IDs são o que o `tectoy` reconhece como controle suportado.
+- O harness agora serve isso (`ZWHEEL_LLE_HID_EVENT=0|1`, só com a variável ligada): `IHID` slots 3 (OpenDevice → `IDEV_OBJ 0x2F007200`) e 4 com `lr=0x16084B2C` (GetDeviceInfo → `pid 0xA009`, `vid 0x0583`, tipo 1), mais a família `F_IDEV` (índice 1088, 64 slots: refcount nos slots 0/1, `SUCCESS` no resto, `TRACE_HID=1` mostra os slots 14, 11 e 12 chamados). `0x16084A10` volta com sucesso e o callback termina com `rc=1` (sem falha).
+- O que **não** apareceu: nem o caminho "conectado" (`0x16087528`) nem o "desconectado" (`0x16084A10`) chega a `0x1607395C`; o gate da variável (cenário com `VCLOCK_MAX=8000`) acaba em `draws=308 timers=29 eventos=38` nos dois casos, só porque o relógio virtual corta a execução. O gate padrão (sem `HID_EVENT`) continua `draws=1574 timers=197 textos=24 eventos=57`.
+- Lacuna: quem converte "dispositivo classificado" em `0x7B03` ainda não foi encontrado. Candidato: o segundo sinal (`0x16034C30`, `ctx 0x300D4960`); disparar esse callback à mão, com `IDEV` devolvendo dados de relatório, é o passo seguinte.
+
+## 103. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
