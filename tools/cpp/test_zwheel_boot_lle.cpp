@@ -138,7 +138,8 @@ static constexpr u32 IFONT_OBJ  = 0x2f002a00u, IFONT_VT  = 0x2f002b00u;
 static constexpr u32 IENV_OBJ   = 0x2f002c00u, IENV_VT   = 0x2f002d00u;
 static constexpr u32 IBMP_OBJ   = 0x2f002e00u, IBMP_VT   = 0x2f002f00u;
 static constexpr u32 IHEAP_OBJ  = 0x2f003100u, IHEAP_VT  = 0x2f003300u;
-static bool g_oem_polled = false;   // o monitor OEM ja foi disparado a mao
+static bool g_oem_polled = false;
+static int g_oem_ndev_override = -1;   // ZWHEEL_LLE_OEM_POLL2: contagem de dispositivos do 2o disparo do monitor   // o monitor OEM ja foi disparado a mao
 static u32 g_oem_cb = 0, g_oem_ctx = 0;   // monitor OEM (0x10D6DC90) e seu contexto
 static u32 g_hid_cb = 0, g_hid_ctx = 0, g_hid_pending = 0, g_hid_cb2 = 0, g_hid_ctx2 = 0;   // 2o sinal: por dispositivo   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
 static constexpr u32 ISCB_OBJ   = 0x2f003400u, ISCB_VT   = 0x2f003500u;
@@ -2182,8 +2183,9 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 uc_mem_read(uc, sp_now, &outp, 4);
                 const char* nd = std::getenv("ZWHEEL_LLE_HID_DEVICES");
                 const char* ni = std::getenv("ZWHEEL_LLE_HID_DEVICES_INIT");   // dispositivos na inicializacao (antes do 1o poll do monitor)
-                const u32 ndev = (!g_oem_polled && ni) ? static_cast<u32>(std::strtoul(ni, nullptr, 0))
+                const u32 ndev_base = (!g_oem_polled && ni) ? static_cast<u32>(std::strtoul(ni, nullptr, 0))
                                                         : (nd ? static_cast<u32>(std::strtoul(nd, nullptr, 0)) : 1u);
+                const u32 ndev = g_oem_ndev_override >= 0 ? static_cast<u32>(g_oem_ndev_override) : ndev_base;
                 if (r2) for (u32 k = 0; k < ndev && k < r3; ++k) { const u32 id = k + 1; uc_mem_write(uc, r2 + 4u * k, &id, 4); }
                 if (outp) uc_mem_write(uc, outp, &ndev, 4);
                 std::printf("    [IHID] lista iid=0x%08x buf=0x%08x n=%u -> %u dispositivo(s)\n", r1, r2, r3, ndev);
@@ -3433,6 +3435,16 @@ int main() {
                         const u32 rc2 = call_guest(&h, g_oem_cb, g_oem_ctx, 0, 0, 0);
                         pump();
                         std::printf("    [oem-hid] monitor rc=0x%08x draws+%d\n", rc2, h.draws - before);
+                        if (const char* p2 = std::getenv("ZWHEEL_LLE_OEM_POLL2")) {   // 2o disparo do monitor com outra contagem de dispositivos
+                            g_oem_ndev_override = static_cast<int>(std::strtol(p2, nullptr, 0));
+                            u32 d0 = 0, d1 = 0;
+                            uc_mem_read(uc, h.p_applet + 0x33ECu, &d0, 4);
+                            const int b2 = h.draws;
+                            const u32 rcp = call_guest(&h, g_oem_cb, g_oem_ctx, 0, 0, 0);
+                            pump();
+                            uc_mem_read(uc, h.p_applet + 0x33ECu, &d1, 4);
+                            std::printf("    [oem-poll2] dispositivos=%d rc=%u draws+%d dialogo 0x%08x -> 0x%08x\n", g_oem_ndev_override, rcp, h.draws - b2, d0, d1);
+                        }
                         if (const char* ok = std::getenv("ZWHEEL_LLE_OEM_KEYS")) {   // teclas "0xE064,0xE021,.." ao dialogo criado pelo caminho real (0x7B03)
                             u32 dlg = 0, dw[6] = {0};
                             uc_mem_read(uc, h.p_applet + 0x33ECu, &dlg, 4);

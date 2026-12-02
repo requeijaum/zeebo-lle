@@ -926,7 +926,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Medido: `0x506A` e `0x506B` voltam `rc=1`, saída `0`; `0x507B` e `0x5064` voltam `rc=1` com saída `1` (o diálogo declara essas duas propriedades ligadas). O destrutor `0x160419C4` não executa em nenhum caso.
 - Estado: nenhuma tecla (`0xE020`, `0xE021`, `0xE030`, `0xE035`, `0xE064`) nem consulta fecha o diálogo na bancada. Se o fechamento depender do `1` do Z-Pad, a entrega dele não passa por nenhum caminho que a bancada alimenta, ou o diálogo só fecha por uma ação do próprio applet (por exemplo ao receber `0x7B04`/novo `0x7B03`, que não testei com o diálogo aberto).
 
-## 121. Próximos passos naturais
+## 121. Um segundo `0x7B03` substitui o diálogo (o destrutor roda); a saída do dispositivo não gerou `0x7B04`
+
+- `ZWHEEL_LLE_OEM_POLL2=N` (cadeia da seção 114) dispara o monitor uma segunda vez com `N` dispositivos na lista (ids `1..N`).
+- `N=2` (entra o id 2): o monitor envia **outro** `0x7B03` (`lr=0x10D6DFC4`), o applet refaz o diálogo e o antigo é destruído: `[hitpc] 0x160419C4 r0=0x301B6EA8 lr=0x10426B03` (chamado de dentro do código de diálogo do firmware) e `[pApplet+0x33EC]` passa de `0x301B6F08` para `0x303092D0`. O fechamento que a bancada não conseguia com teclas acontece quando o applet substitui o diálogo.
+- `N=0` (some o id 1): **nenhum** `0x7B04` é enviado (um único `[shell-slot21]`, o do primeiro disparo), o diálogo continua `0x301B6F08`. Não sei por que: o ramo de `0x7B04` do monitor (`0x10D6DE00` em VA real, seção 109) pode exigir uma lista nova não vazia, ou outro estado em `ctx+4/ctx+8`; a hipótese de que a contagem `0` sai antes do laço de comparação é provável (o laço `0x10D6DE20` só roda se `[sp+8] != 0`), mas não a confirmei.
+- Consequência: o tratador de "controle desconectado" (`0x5ED`) não foi exercido neste caminho real; para testá-lo é preciso trocar a lista por outra não vazia sem o id 1 (por exemplo `[2]`), que o stub atual não oferece (ele devolve sempre `1..N`).
+
+## 122. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
