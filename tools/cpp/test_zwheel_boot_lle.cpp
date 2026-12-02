@@ -3211,6 +3211,46 @@ int main() {
                     std::printf("    [key-root] AVK 0x%04x rc=%u draws+%d fb %s\n", k, rc, h.draws - before, fbhash() == h0 ? "igual" : "MUDOU");
                 }
             }
+            if (std::getenv("ZWHEEL_LLE_DIALOG")) {
+                // Depois de 0x7B03/0x7B04 o applet guarda o dialogo em [pApplet+0x33EC] (0x1607395C). Mostra o objeto e,
+                // com ZWHEEL_LLE_DIALOG=ok, entrega a notificacao 0x1000 ao ouvinte 0x1604194C (o que um botao faria).
+                u32 dlg = 0;
+                uc_mem_read(uc, h.p_applet + 0x33ECu, &dlg, 4);
+                u32 dw[16] = {0};
+                if (dlg) uc_mem_read(uc, dlg, dw, sizeof(dw));
+                std::printf("    [dialog] obj=0x%08x:", dlg);
+                for (u32 v : dw) std::printf(" %08x", v);
+                std::printf("\n");
+                if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'k') {
+                    // dlg+0x0C = tratador de eventos do dialogo (0x16041A6C), dlg+0x10 = seu contexto: fn(ctx, EVT_KEY, AVK, 0).
+                    const u32 hfn = dw[3], hctx = dw[4];
+                    auto fbd = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                    for (u32 k : {0xE020u, 0xE021u, 0xE031u, 0xE035u, 0xE064u}) {
+                        const uint64_t h0 = fbd();
+                        const int before = h.draws;
+                        const u32 rc = call_guest(&h, hfn, hctx, 0x100u, k, 0);
+                        pump();
+                        std::printf("    [dialog-key] fn=0x%08x ctx=0x%08x AVK 0x%04x rc=0x%08x draws+%d fb %s\n", hfn, hctx, k, rc, h.draws - before, fbd() == h0 ? "igual" : "MUDOU");
+                    }
+                }
+                if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'c') {   // evento 0x801 (comando) com wp 0x5064 e dwp 0/1 ao tratador do dialogo
+                    for (u32 dwp : {0u, 1u}) {
+                        const int before = h.draws;
+                        const u32 rc = call_guest(&h, dw[3], dw[4], 0x801u, 0x5064u, dwp);
+                        pump();
+                        std::printf("    [dialog-cmd] EVT 0x801 wp=0x5064 dwp=%u rc=0x%08x draws+%d\n", dwp, rc, h.draws - before);
+                    }
+                }
+                if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'o') {
+                    const u32 evb = 0x2e0fd100u;
+                    const u32 ev[4] = {0x1000u, 0, 0, 0};
+                    uc_mem_write(uc, evb, ev, sizeof(ev));
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, 0x1604194cu, dlg, evb, 0, 0);
+                    pump();
+                    std::printf("    [dialog] notificacao 0x1000 rc=0x%08x draws+%d\n", rc, h.draws - before);
+                }
+            }
             if (const char* cr = std::getenv("ZWHEEL_LLE_CLR_RUN")) {
                 // ZWHEEL_LLE_CLR_RUN=N: manda CLR (EVT_KEY 0xE030) e roda N rodadas de timers, mostrando
                 // draws, timers pendentes e se o framebuffer muda (o applet deveria sair da tela do Z-Pad).

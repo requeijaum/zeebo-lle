@@ -733,7 +733,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Teste: `ZWHEEL_LLE_KEY_WIDGET=auto` depois de `0x7B03` (todos os widgets vistos em `[widget-he]`, incluindo os do diálogo; teclas `0xE031..0xE035` e `0xE064`) continua dando `rc=0` e `draws+0` em todos. O botão ainda não está entre os objetos testados, ou só reage a um evento de foco anterior (`0x711`/`0x713`, seção 76).
 - Falta: achar o widget de botão do diálogo (a classe pedida a `CreateInstance` por `0x16041C40`) e entregar-lhe primeiro o evento de foco e depois `EVT_KEY`.
 
-## 94. Próximos passos naturais
+## 94. O tratador do diálogo: `0x16041A6C` está em `dlg+0x0C`
+
+- `ZWHEEL_LLE_DIALOG=1|key|cmd|ok` (novo, depois de `0x7B03`; use `VCLOCK=5000 VCLOCK_MAX=8000`) mostra o objeto do diálogo `[pApplet+0x33EC]` (`0x301B6DF0`) e deixa chamá-lo. Palavras do objeto: `+0x0C = 0x16041A6C` (tratador de eventos do diálogo), `+0x10 = 0x301B6D90` (contexto), `+0x14 = 0x160419C4` (destrutor), `+0x1C`... A seção 93 supôs que `0x1604194C` fosse o ouvinte do diálogo: chamá-lo com o objeto (`ok`) cai no destrutor `0x160419C4` e falha em `0x1602F170`, então essa suposição era **errada**; o tratador de eventos é `0x16041A6C` e `0x1604194C` é outro ouvinte (notificação `0x1000`).
+- `0x16041A6C(ctx, evt, wp, dwp)` trata três eventos: `0x100` (`EVT_KEY`), `0x801` com `wp = 0x5064` e `0x7001`. Para `EVT_KEY` só testa o bit 0 de `[[ctx]+0x2138]` (se ligado devolve `1`, "tratado", **sem olhar qual tecla**; senão passa ao tratador seguinte em `ctx+0x14`). Chamado com `0xE020`, `0xE021`, `0xE031`, `0xE035` e `0xE064`: `rc=0` (bit desligado), `draws+0`.
+- `EVT 0x801 wp=0x5064` (com `dwp` 0 ou 1) devolve `rc=1` (tratado), sem desenhar: é um evento de comando/foco que mexe em flags do widget (`[ctx+0x38]`, bit `0x40000`).
+- Interpretação (hipótese): o diálogo consome qualquer tecla quando está ativo (bit ligado em `[[ctx]+0x2138]`) e o fechamento real vem de outro caminho (o comando `0x801/0x5064`, ou a tecla tratada por um widget filho). A pergunta objetiva que sobra é qual campo `[[ctx]+0x2138]` é (parte do contexto do applet) e quem o liga.
+
+## 95. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
