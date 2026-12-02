@@ -3438,6 +3438,13 @@ int main() {
                             uc_mem_read(uc, h.p_applet + 0x33ECu, &dlg, 4);
                             if (dlg) uc_mem_read(uc, dlg, dw, sizeof(dw));
                             std::printf("    [oem-keys] dialogo=0x%08x tratador=0x%08x ctx=0x%08x\n", dlg, dw[3], dw[4]);
+                            u32 fl = 0;
+                            uc_mem_read(uc, h.p_applet + 0x2138u, &fl, 4);
+                            std::printf("    [oem-keys] [pApplet+0x2138]=0x%08x\n", fl);
+                            if (const char* sf = std::getenv("ZWHEEL_LLE_OEM_KEYS_FLAG")) {   // experimento: liga bits em [pApplet+0x2138]
+                                fl |= static_cast<u32>(std::strtoul(sf, nullptr, 0));
+                                uc_mem_write(uc, h.p_applet + 0x2138u, &fl, 4);
+                            }
                             for (const char* q = ok; *q;) {
                                 char* en = nullptr;
                                 const u32 k = static_cast<u32>(std::strtoul(q, &en, 0));

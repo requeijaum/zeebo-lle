@@ -913,7 +913,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Cadeia da seção 114 com `VCLOCK_MAX=60000` e `HITPC=0x160419C4,0x16041A6C`: o disparo do monitor desenha (`draws+94`), o tratador do diálogo `0x16041A6C` recebe um único evento (`0x800`, `lr=0x1042905D`) e o destrutor `0x160419C4` **não** executa até o fim da execução (895 temporizadores vencidos). O `tectoy` não tem fechamento por tempo nesse intervalo.
 - Junto com a seção 117 (só CLR tratada), sobram duas explicações para o "pressione 1": a tecla do sistema não passa pelo caminho que a bancada reproduz, ou o fechamento depende de um evento de comando que o sistema gera ao detectar o botão (`0x801/0x5064`, seção 94, que dá `rc=1` mas também não fecha). Não distingui as duas. O gate padrão não é afetado (as variáveis só valem quando definidas; esta corrida longa tem totais próprios, `FAIL` esperado por não ser o cenário do gate).
 
-## 119. Próximos passos naturais
+## 119. Como o diálogo trata teclas: bit 0 de `[applet+0x2138]` e o tratador de diálogo do firmware
+
+- Tratador do `tectoy` `0x16041A6C`, ramo `EVT_KEY` (`0x16041B18`): se o bit 0 de `[[ctx]+0x2138]` (`[pApplet+0x2138]`) está ligado, **consome toda tecla** (`rc=1`); senão repassa ao próximo tratador (`[ctx+0x14]`, com `[ctx+0x18]` como objeto). Medido com `ZWHEEL_LLE_OEM_KEYS_FLAG=1`: `0xE021`, `0xE064` e `0xE020` passam de `rc=0` para `rc=1`; o valor natural do campo no diálogo criado pelo caminho real é `0`, e ninguém na bancada o liga.
+- O "próximo tratador" do diálogo real é `0x10426505` (Thumb, **dentro do `APPS.bin`**, é o tratador de eventos do formulário de diálogo do firmware): para `EVT_KEY` (`0x100`) ele compara a tecla com `0xE030` (CLR, literal em `0x1042690C`, seguida de `0x506B`, `0x506A`, `0x507B`) e com o campo `[dlg+0x28]` (código de tecla configurado; vale `0` neste diálogo); se bate, chama `dlg->vtbl[3]` (HandleEvent do próprio diálogo) em `0x10426558`. Medido: `0xE030` chega a `0x10426558` (`rc=1`); as outras teclas caem em `0x1042662E` (`rc=0`).
+- Ainda assim o destrutor `0x160419C4` não executa depois de `0xE030`, então o evento que o ramo `0x10426558` entrega ao diálogo não o fecha por si só; o que fecha precisa de outro passo que não identifiquei (um comando `0x801` com o par `0x506A`/`0x506B`, que são as constantes ao lado de CLR, é o candidato mais próximo; não testei esses valores).
+- Resposta parcial à pergunta do "pressione 1": o diálogo **não** tem o `1` como tecla de fechar (`[dlg+0x28]=0`); o `1` deveria ser tratado antes, pelo applet/RootForm, o que não acontece nas teclas testadas.
+
+## 120. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
