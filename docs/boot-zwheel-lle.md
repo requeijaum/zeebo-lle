@@ -756,7 +756,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Então: a mensagem de "controle conectado" é adicionada como formulário comum, não modal. Teclas não são consumidas (bit desligado) e o botão `1` precisa chegar ao widget que o trata (ouvinte `0x1604194C`) pelo caminho normal de foco, que o harness ainda não reproduz.
 - Falta: ler o valor de estilo que `0x1607395C` passa (`[pc,#0xfc]` na seção 82) e se o bit `0x1000000`/`0x4000000` está ligado.
 
-## 97. Próximos passos naturais
+## 97. O estilo é `0x20001`: o diálogo é mostrado pelo `AddForm` do applet, sem modal
+
+- O literal de estilo de `0x1607395C` (`tectoy+0x73AF0`) vale **`0x20001`**. Ele passa por `0x16041B5C` e chega ao construtor `0x16041C40` como `r6`. Nenhum dos bits `0x8000000`, `0x4000000` e `0x1000000` está ligado.
+- Consequências no construtor: sem `0x8000000` ele chama `0x160702FC` (registro do diálogo na lista do applet, que roda: `[hitpc] 0x160702fc`); sem `0x4000000` pula o bloco de exibição (nada de `0x16064E20`, nada de bits em `pApplet+0x2138`). O dialogo é exibido pelo **chamador**: o fim de `0x1607395C` faz `RootForm->vtbl[5](root, dialogo, 1)` (`AddForm`, fluxo da seção 82).
+- Portanto o diálogo "controle conectado/desconectado" é, por desenho, um formulário comum no topo do RootForm. O bit 0 de `+0xD8` (modal) **não** deve ficar ligado e o fato de o tratador `0x16041A6C` devolver `0` em `EVT_KEY` é normal: ele repassa a tecla ao tratador seguinte (`[ctx+0x14]`) e quem fecha a mensagem é o widget filho que trata o botão `1`.
+- Isso fecha as seções 94 a 96: não existe "ativador" faltando; a pergunta que sobra é só o roteamento de foco e tecla dentro do formulário comum (seção 76: foco `0x711`/`0x713`, tecla ao widget focado).
+
+## 98. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
