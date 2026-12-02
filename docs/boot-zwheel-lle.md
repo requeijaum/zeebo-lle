@@ -829,7 +829,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Hipóteses que explicam o vazio, nenhuma verificada: (a) o ponteiro está numa tabela de funções construída em tempo de execução ou com formato relocável do módulo OEM (deslocamento contra a base do módulo, não contra o `pc`); (b) o início real da função é anterior a `0x10CA9C90` e o chamador usa outra entrada; (c) o chamador está em código Thumb (as varreduras foram ARM).
 - Próximo passo mais barato: em vez de achar o chamador no estático, rodar o harness com `ZWHEEL_LLE_HITPC` em vários prólogos do módulo OEM (`0x10CA9C00..0x10CAA000`) para ver se alguma função do mesmo arquivo executa e de onde vem (o `lr` do `hitpc` dá o chamador); se nenhuma executa, o monitor depende de algo que o `ICM` (seção 88) ainda não liberou.
 
-## 107. Próximos passos naturais
+## 107. Medido: nada do trecho OEM de `0x10C90000..0x10CAB000` executa no boot
+
+- `ZWHEEL_LLE_HITPC` nos 50 prólogos ARM (`push {..., lr}`) desse trecho: **nenhum** executa no boot do harness. O trecho é majoritariamente Thumb (o `ICM` ctor `0x10CA68D1` é Thumb e só roda depois de um `0x7B03` injetado), então a contagem de prólogos ARM é baixa e este teste cobre só o lado ARM.
+- Leitura: o monitor de dispositivos (`0x10CA9C90`) e a cadeia que envia `0x7B03`/`0x7B04` pertencem ao serviço OEM do firmware, que o harness não inicializa: ele só carrega o `tectoy` e atende as interfaces pelas quais o `tectoy` chama. Para ver esses eventos nascerem sem injeção, o harness teria de executar a inicialização do serviço OEM (o `ICM` e quem o registra), que é um projeto à parte (LLE do OEM), não uma peça que falte no boot da Z-Wheel.
+- Fecha o ramo "de onde vem o `0x7B03`": origem identificada no código (monitor OEM comparando listas de dispositivos), gatilho no harness por injeção (`EXTRA_EVENTS`), e o lado do `tectoy` (abrir o dispositivo, ler relatório, classificar `vid`/`pid`) já exercitado com o `IHID` (seções 101 a 103).
+
+## 108. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
