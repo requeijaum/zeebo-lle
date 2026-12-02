@@ -698,7 +698,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `0x10F3D368` é um thunk de importação (`ldr pc,[pc,#-4]`) e o `0x101E7EC9` em `r1` é um ponteiro de função Thumb, não um CLSID: o par `(vtbl[5], 0x101E7EC9)` parece um "obter instância por função de criação". O slot 5 do IShell do harness não aparece no histograma (`shell-slots: 0 1 2 4 11 17 19 21 36 41 42 44`), então o objeto devolvido pelo thunk não é o IShell. Falta: identificar o objeto que o thunk devolve (hook no retorno de `0x10F3D368` nas duas execuções e comparar `r0`/`vtbl`) e por que, depois da construção do formulário novo, o slot 5 devolve sucesso sem preencher a saída.
 - Observação metodológica: tudo isto só acontece com eventos extras (`EXTRA_EVENTS`), nunca no gate padrão.
 
-## 89. Próximos passos naturais
+## 89. Causa do `rc=0xFFFFFFFE` do ICM: o heap do harness acaba
+
+- `ZWHEEL_LLE_TRACE_ICM=1` (hook em `0x11139C18`/`0x11139C22`): `obj = 0x2F002C00` (o `IEnv` do harness) e `vtbl[5] = 0x2F010414` (o slot 5 do `IEnv`, que aloca um bloco de 0x48 bytes com `alloc_heap` e o grava em `*r2`). No boot normal `out` volta preenchido (`0x30040C78`, `0x300421E8`, ...). Depois de `0x7B03` o `alloc_heap` devolve `0`: o aviso novo `[heap] ESGOTADO: pedido de 2020 bytes com heap_cur=0x31EFFDA8 (limite 0x31F00000)` aparece e `[sp]` fica `0` (o `poke` grava `0`), o que gera a leitura de `[0+0x10]` em `0x11139C28`.
+- O heap é um alocador de ponteiro crescente de ~31 MB e o `FREE` do harness não devolve nada. Com `0x7B03` + `VCLOCK` o applet continua vivo e cada `pump` dispara até 400 timers, então a memória se esgota e tudo o que vem depois falha em cascata (o ICM, o `aeecontrols.bar` vazio, `textos=0` e os `[FAULT]` dos widgets: seções 84 a 88 eram sintomas disso, não causas independentes; a ordem dos eventos nelas continua válida).
+- `ZWHEEL_LLE_FREE_HEAP=1` (novo, opcional) faz o `FREE` devolver o bloco a uma lista por tamanho e o `malloc` reaproveitá-lo. Efeito medido: o boot padrão passa a dar `PASS draws=1523 timers=170 textos=12 eventos=38` (o padrão sem a variável segue `draws=1574 timers=197 textos=24 eventos=57`), ou seja, a reutilização muda o comportamento do boot (provável dependência de endereços de heap ou `FREE` de blocos não alocados por `MALLOC`), e a execução com `0x7B03` + `VCLOCK=5000` deixa de terminar (4 min 40 s sem concluir), porque sem falta de memória o applet roda para sempre. Por isso a variável fica desligada por padrão e **não** é a correção do boot.
+- Consequência para o plano: antes de analisar o que vem depois de uma troca de tela é preciso limitar a execução por tempo virtual (e não por esgotamento de memória) e entender por que a reutilização de blocos muda os totais.
+
+## 90. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

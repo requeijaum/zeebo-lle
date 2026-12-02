@@ -222,6 +222,8 @@ struct Harness {
 
     u32 heap_cur = 0x30010000u;
     u32 heap_lim = 0x31f00000u;
+    std::map<u32, u32> blk_size;                       // bloco -> tamanho alinhado (so com ZWHEEL_LLE_FREE_HEAP)
+    std::map<u32, std::vector<u32>> free_blocks;       // tamanho alinhado -> blocos liberados
     u32 uptime   = 1000u;
 
     struct Handle { std::string key; size_t pos = 0; };
@@ -356,9 +358,25 @@ static const u8* va_ptr(const std::vector<u8>& img, const std::vector<Seg>& segs
 // ---------------------------------------------------------------------------
 static u32 alloc_heap(Harness* h, u32 sz) {
     const u32 aligned = (sz + 7u) & ~7u;
-    if (h->heap_cur + aligned > h->heap_lim) return 0;
+    static const bool reuse = std::getenv("ZWHEEL_LLE_FREE_HEAP") != nullptr;   // FREE devolve o bloco (padrao: heap so cresce)
+    if (reuse) {
+        auto& fl = h->free_blocks[aligned];
+        if (!fl.empty()) {
+            const u32 res = fl.back();
+            fl.pop_back();
+            std::vector<u8> zeros(aligned, 0);
+            uc_mem_write(h->uc, res, zeros.data(), zeros.size());
+            return res;
+        }
+    }
+    if (h->heap_cur + aligned > h->heap_lim) {
+        static bool warned = false;
+        if (!warned) { warned = true; std::printf("    [heap] ESGOTADO: pedido de %u bytes com heap_cur=0x%08x (limite 0x%08x)\n", sz, h->heap_cur, h->heap_lim); }
+        return 0;
+    }
     const u32 res = h->heap_cur;
     h->heap_cur += aligned;
+    if (reuse) h->blk_size[res] = aligned;
     std::vector<u8> zeros(aligned, 0);
     uc_mem_write(h->uc, res, zeros.data(), zeros.size());
     return res;
@@ -946,6 +964,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     static_cast<int>(r5v), static_cast<int>(r6v), sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6], sv[7]);
     }
     if (pc == 0x1133EB14u) g_wdg_this.insert(r0);
+    if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_ICM") && (pc == 0x11139C18u || pc == 0x11139C22u)) {
+        // 0x11139C10: obj = thunk(); rc = obj->vtbl[5](obj, 0x101E7EC9, &out); a leitura de [out+0x10] depende de rc/out.
+        u32 vt = 0, f5 = 0, outv = 0;
+        uc_mem_read(uc, r0, &vt, 4);
+        if (pc == 0x11139C18u && vt) uc_mem_read(uc, vt + 0x14u, &f5, 4);
+        if (pc == 0x11139C22u) uc_mem_read(uc, sp, &outv, 4);
+        if (pc == 0x11139C18u) std::printf("    [icm-obj] obj=0x%08x vtbl=0x%08x vt[5]=0x%08x\n", r0, vt, f5);
+        else std::printf("    [icm-qi] rc=0x%08x [sp]=0x%08x\n", r0, outv);
+    }
     if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_REG") && (lr & ~1u) >= 0x16000000u && (lr & ~1u) < 0x16090000u &&
         pc >= 0x11300000u && pc < 0x11430000u && r1 >= 0x2e000000u && r1 < 0x32000000u) {
         // Chamada do tectoy para widgets com r1 -> estrutura que contem ponteiro de codigo do tectoy: registro de tratador.
@@ -1015,7 +1042,17 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         std::printf("    [invalidate] pai=0x%08x fn=0x%08x widget=0x%08x rect@0x%08x lr=0x%08x flags_pai=0x%08x\n", r0, r4v, r1, r2, lr, fl);
     }
     if (g_cov_hi && pc >= g_cov_lo && pc < g_cov_hi) g_cov.insert(pc);
-    if (pc == H_FREE_1 || pc == H_FREE_2) { finish(0); return; }
+    if (pc == H_FREE_1 || pc == H_FREE_2) {
+        if (std::getenv("ZWHEEL_LLE_FREE_HEAP")) {   // devolve o bloco a lista do seu tamanho (ignora ponteiros desconhecidos e duplos)
+            const auto it = h->blk_size.find(r0);
+            if (it != h->blk_size.end()) {
+                auto& fl = h->free_blocks[it->second];
+                if (std::find(fl.begin(), fl.end(), r0) == fl.end()) fl.push_back(r0);
+            }
+        }
+        finish(0);
+        return;
+    }
     // Chamadas ao SO por instrucao indefinida (`udf #0xfa55` em 0x11166E90 e, depois de
     // `mvn ip,#0xe3`, em 0x11166EAC): sem SO no harness, devolvem 0 (ZWHEEL_LLE_NO_UDF_SYSCALL=1 desliga).
     if ((pc == 0x11166E90u || pc == 0x11166EACu) && !std::getenv("ZWHEEL_LLE_NO_UDF_SYSCALL")) {
