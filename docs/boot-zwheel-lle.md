@@ -835,7 +835,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Leitura: o monitor de dispositivos (`0x10CA9C90`) e a cadeia que envia `0x7B03`/`0x7B04` pertencem ao serviço OEM do firmware, que o harness não inicializa: ele só carrega o `tectoy` e atende as interfaces pelas quais o `tectoy` chama. Para ver esses eventos nascerem sem injeção, o harness teria de executar a inicialização do serviço OEM (o `ICM` e quem o registra), que é um projeto à parte (LLE do OEM), não uma peça que falte no boot da Z-Wheel.
 - Fecha o ramo "de onde vem o `0x7B03`": origem identificada no código (monitor OEM comparando listas de dispositivos), gatilho no harness por injeção (`EXTRA_EVENTS`), e o lado do `tectoy` (abrir o dispositivo, ler relatório, classificar `vid`/`pid`) já exercitado com o `IHID` (seções 101 a 103).
 
-## 108. Próximos passos naturais
+## 108. Cobertura Thumb do trecho OEM: uma única função executa no boot
+
+- `ZWHEEL_LLE_HITPC` em todos os 206 prólogos Thumb (`push {..., lr}`) de `0x10CA0000..0x10CAC000`: só `0x10CA4200` executa (`r0=0x10`, `lr=0x10CA68C7`). É o construtor-base de um objeto OEM (`blx 0x10C807C4`; grava um ponteiro de tabela em `[obj]` e o argumento em `[obj+0xC]`), chamado por uma função logo antes do `ICM` ctor (`0x10CA68D0`).
+- O ponteiro de tabela vem de um literal (`0x112030AC`) que cai em **código** do arquivo (`0x1A000004`, `0xE5D40016`, ...), não em ponteiros: ou é endereço de ligação, com o módulo carregado em outra base, ou o literal é relativo. Isso mostra que o módulo OEM nesse trecho tem endereços que não coincidem com o mapeamento linear `offset + 0x10000000` que o harness usa para o resto (a convenção do `ICM` ctor `0x10CA68D1` e das rotinas em `0x10CA9xxx` pode precisar da mesma correção).
+- Consequência prática: antes de seguir o monitor de dispositivos é preciso saber a regra de realocação desse módulo (base de carga e tabela de relocação). Sem isso, qualquer ponteiro de função seguido por mim (`0x10CA9C90` incluído) pode apontar para o lugar errado.
+
+## 109. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
