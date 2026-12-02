@@ -975,7 +975,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Efeito sobre o que foi escrito: o nome `widget-he` usado nas seções 92 e 120 para `0x1133EB14` e o resultado "teclas em widgets dão `rc=0`" ficam sem valor como prova sobre o tratamento de teclas do botão. O `HandleEvent` real do botão (o que recebe `EVT_KEY`) continua não identificado.
 - Para achá-lo sem adivinhar: com o botão focado no harness, seguir o caminho de uma tecla já tratada (o `CLR` `0xE030` do diálogo chega a `0x10426558`, seção 119) e olhar quem o `RootForm` chama a seguir, em vez de varrer `vtbl[3]`.
 
-## 127. Próximos passos naturais
+## 127. Pelo formulário raiz, só o CLR chega ao diálogo
+
+- `ZWHEEL_LLE_OEM_KEYS_ROOT="0xE030,..."` entrega `EVT_KEY` ao formulário raiz do applet (`[pApplet+0x24]=0x30040BF0`, `HandleEvent=0x104269DF`, do firmware), como o sistema faria, com o diálogo do `0x7B03` real aberto.
+- Medido: `0xE030` (CLR) é roteada até o tratador de diálogo do firmware (`[hitpc] 0x10426558 r0=0x301B6F08 r1=0xE030`, o objeto é o diálogo) e devolve `rc=1`; `0xE035` (SELECT), `0xE034` e `0xE021` devolvem `rc=0` e não chegam ao diálogo. O destrutor `0x160419C4` não executa e `[pApplet+0x33EC]` continua `0x301B6F08`.
+- Hipótese (**não verificada**): o "1" da mensagem `0x5EE` é o botão do Z-Pad que o sistema mapeia para CLR/voltar, já que é a única tecla que o diálogo aceita. Se for isso, o que falta é descobrir por que `0x10426558` aceita a tecla e não fecha: a chamada seguinte (`dlg->vtbl[3]` com `r1=r3`) pode depender de um estado do diálogo (por exemplo `[dlg+0x28]=0`, que impede o fechamento) que a bancada não monta como o sistema.
+
+## 128. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

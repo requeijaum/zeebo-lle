@@ -3471,6 +3471,25 @@ int main() {
                                     std::printf("    [oem-cmd] evt 0x800 wp=0x%04x rc=%u saida=%08x %08x %08x %08x\n", wp, rc4, ov[0], ov[1], ov[2], ov[3]);
                                 }
                             }
+                            if (const char* kr = std::getenv("ZWHEEL_LLE_OEM_KEYS_ROOT")) {   // teclas "0xE030,.." pelo formulario raiz do applet ([pApplet+0x24], vtbl[3])
+                                u32 root = 0, rvt = 0, rhe = 0;
+                                uc_mem_read(uc, h.p_applet + 0x24u, &root, 4);
+                                if (root) uc_mem_read(uc, root, &rvt, 4);
+                                if (rvt) uc_mem_read(uc, rvt + 12u, &rhe, 4);
+                                std::printf("    [oem-root] root=0x%08x he=0x%08x\n", root, rhe);
+                                for (const char* q = kr; *q && rhe;) {
+                                    char* e2 = nullptr;
+                                    const u32 kk = static_cast<u32>(std::strtoul(q, &e2, 0));
+                                    if (e2 == q) break;
+                                    q = (*e2 == ',') ? e2 + 1 : e2;
+                                    std::printf("    [oem-root] --- AVK 0x%04x\n", kk);
+                                    const u32 rc7 = call_guest(&h, rhe, root, 0x100u, kk, 0);
+                                    pump();
+                                    u32 now = 0;
+                                    uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);
+                                    std::printf("    [oem-root] rc=%u dialogo=0x%08x\n", rc7, now);
+                                }
+                            }
                             if (const char* ko = std::getenv("ZWHEEL_LLE_OEM_KEYS_OBJ")) {   // "0xOBJ:0xKEY,0xKEY": so esse objeto (HandleEvent = vtbl[3])
                                 char* en = nullptr;
                                 const u32 ob2 = static_cast<u32>(std::strtoul(ko, &en, 0));
