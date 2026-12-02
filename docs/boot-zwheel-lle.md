@@ -623,7 +623,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_KEY_WIDGET=auto` entrega `EVT_KEY` ao `HandleEvent` de widget de **todos** os 18 objetos vistos em `[widget-he]` (6 teclas cada): sempre `rc=0` e framebuffer igual; nenhum desses objetos guarda ponteiro de código do `tectoy` nos primeiros `0x80` bytes, ou seja, o tratador fica em estrutura apontada pelo widget, não no próprio objeto.
 - Falta: capturar o **registro** do tratador (slot 4 do widget: estrutura `HandlerDesc` com função e contexto) para saber qual par `(fn, contexto)` pertence ao texto longo/formulário do Z-Pad e dar `0x100` a ele; e conferir se o roteamento do foco (`0x711`/`0x713`) devolve o widget do texto.
 
-## 78. Próximos passos naturais
+## 78. Correção: o `-2` era falha do harness; o tratador do Z-Pad responde "tratei" a tudo
+
+- **Retratação das seções 75 e 77.** `call_guest` devolve `0xFFFFFFFE` (`-2`) quando o Unicorn falha, e o experimento `ZWHEEL_LLE_KEY_ROOT` mascarava o bit Thumb do endereço (`he & ~1`): o `HandleEvent` do RootForm e do contêiner era executado como ARM e **falhava com instrução inválida**. O "`rc=-2` = não tratado" e a leitura sobre o slot 3 do contêiner estavam errados (o slot 3 de `0x30040E4C` continua sendo o thunk de `+0xC8`, mas o `-2` não prova nada sobre ele). Corrigido; o mesmo vale para os `-2` de `ZWHEEL_LLE_KEY_FN` com `0x16067301`/`0x16077301`/`0x16077B2D`: são falhas (confira com `ZWHEEL_LLE_VERBOSE=1`, que imprime `[FAULT]`).
+- **Resultado válido com o bit Thumb preservado** (`ZWHEEL_LLE_KEY_ROOT=1`, `AVK 0xE000..0xE06F`): o RootForm devolve `rc=1` (tratado) para `0xE030` (CLR) e `0` para setas, SELECT e `0xE064`, sem `draws` novos e framebuffer igual. Com `=2` (contêiner abaixo da raiz) tudo `0`.
+- **Registro do tratador** (`ZWHEEL_LLE_TRACE_REG=1`, rastreia chamadas do `tectoy` aos widgets cujo `r1` aponta para uma estrutura com ponteiro de código do `tectoy`): o widget `0x30042148` recebe, em `0x1134E09C` (chamado de `0x1607589C`), o descritor `0x301AE290` com a função `0x16067308` em `+0x08` e a função `0x16067470` em `+0x20`, ambas com contexto `0x301AE288`. `0x16067308` é ARM e tem a forma `fn(this, pEvento)` (lê `[pEvento] == 0x1000` e `[pEvento+4]`), ou seja, é um ouvinte de notificações, não de teclas.
+- **O tratador de tecla do formulário é `0x16067300`:** são duas instruções, `mov r0,#1; bx lr`. Isso confirma, com o módulo, o que a referência dizia de `0x77300`: o formulário do Z-Pad devolve "tratei" para **qualquer** tecla. Portanto, na tela de instruções as setas não chegam a rolar o texto por esse caminho; só CLR/atalhos (`0xE030`, `0xE04A`, `0xE063`, `0xE065`) têm efeito, via o tratador do applet.
+- Falta: a ação de CLR (o bit `0x10000000` de `app+0x3610`) não muda o framebuffer sozinha; falta entregar o ciclo de eventos que o applet usa para sair da tela (timer/`pump`) e ver qual tela vem depois, que é o que torna a Z-Wheel navegável.
+
+## 79. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

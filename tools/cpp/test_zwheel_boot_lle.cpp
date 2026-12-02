@@ -946,6 +946,20 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     static_cast<int>(r5v), static_cast<int>(r6v), sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6], sv[7]);
     }
     if (pc == 0x1133EB14u) g_wdg_this.insert(r0);
+    if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_REG") && (lr & ~1u) >= 0x16000000u && (lr & ~1u) < 0x16090000u &&
+        pc >= 0x11300000u && pc < 0x11430000u && r1 >= 0x2e000000u && r1 < 0x32000000u) {
+        // Chamada do tectoy para widgets com r1 -> estrutura que contem ponteiro de codigo do tectoy: registro de tratador.
+        u32 w[16] = {0};
+        if (uc_mem_read(uc, r1, w, sizeof(w)) == UC_ERR_OK) {
+            for (int i = 0; i < 16; ++i)
+                if (w[i] >= 0x16000000u && w[i] < 0x16090000u) {
+                    static std::set<std::pair<u32, u32>> seenr;
+                    if (seenr.insert({pc, w[i]}).second)
+                        std::printf("    [handler-reg] widgetfn=0x%08x this=0x%08x desc=0x%08x +0x%02x=fn 0x%08x (ctx +0x%02x=0x%08x) lr=0x%08x\n",
+                                    pc, r0, r1, i * 4, w[i], (i + 1) * 4, w[(i + 1) & 15], lr);
+                }
+        }
+    }
     if (pc >= 0x16000000u && pc < 0x16090000u && (lr & ~1u) >= 0x11300000u && (lr & ~1u) < 0x11430000u && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_CB")) {
         static std::set<std::pair<u32, u32>> seen;
         if (seen.insert({lr, 0}).second && seen.size() < 200)
@@ -3112,10 +3126,10 @@ int main() {
                 if (root_o && root_vt) uc_mem_read(uc, root_vt + 12u, &he, 4);
                 std::printf("    [key-root] root=0x%08x vt=0x%08x HandleEvent=0x%08x\n", root_o, root_vt, he);
                 auto fbhash = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
-                for (u32 k = 0xE000u; he && k < 0xE020u; ++k) {
+                for (u32 k = 0xE000u; he && k < 0xE070u; ++k) {
                     const uint64_t h0 = fbhash();
                     const int before = h.draws;
-                    const u32 rc = call_guest(&h, he & ~1u, root_o, 0x100u, k, 0);
+                    const u32 rc = call_guest(&h, he, root_o, 0x100u, k, 0);
                     pump();
                     std::printf("    [key-root] AVK 0x%04x rc=%u draws+%d fb %s\n", k, rc, h.draws - before, fbhash() == h0 ? "igual" : "MUDOU");
                 }
