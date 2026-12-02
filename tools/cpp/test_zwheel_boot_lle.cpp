@@ -966,6 +966,25 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     static_cast<int>(r5v), static_cast<int>(r6v), sv[0], sv[1], sv[2], sv[3], sv[4], sv[5], sv[6], sv[7]);
     }
     if (pc == 0x1133EB14u) g_wdg_this.insert(r0);
+    {   // ZWHEEL_LLE_HITPC=0xA,0xB,...: avisa na primeira vez que cada PC executa (com lr e r0), para saber se um caminho roda
+        static std::set<u32> want;
+        static bool parsed = false;
+        static std::set<u32> hit;
+        if (!parsed) {
+            parsed = true;
+            if (const char* hp = std::getenv("ZWHEEL_LLE_HITPC")) {
+                for (const char* q = hp; *q;) {
+                    char* e = nullptr;
+                    const u32 v = static_cast<u32>(std::strtoul(q, &e, 0));
+                    if (e == q) break;
+                    want.insert(v);
+                    q = (*e == ',') ? e + 1 : e;
+                }
+            }
+        }
+        if (!want.empty() && want.count(pc) && hit.insert(pc).second)
+            std::printf("    [hitpc] 0x%08x r0=0x%08x lr=0x%08x\n", pc, r0, lr);
+    }
     if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_ICM") && (pc == 0x11139C18u || pc == 0x11139C22u)) {
         // 0x11139C10: obj = thunk(); rc = obj->vtbl[5](obj, 0x101E7EC9, &out); a leitura de [out+0x10] depende de rc/out.
         u32 vt = 0, f5 = 0, outv = 0;
@@ -3231,6 +3250,22 @@ int main() {
                         const u32 rc = call_guest(&h, hfn, hctx, 0x100u, k, 0);
                         pump();
                         std::printf("    [dialog-key] fn=0x%08x ctx=0x%08x AVK 0x%04x rc=0x%08x draws+%d fb %s\n", hfn, hctx, k, rc, h.draws - before, fbd() == h0 ? "igual" : "MUDOU");
+                    }
+                }
+                if (std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'a') {   // ativa o controlador de UI (pApplet+0x2060) por 0x16064A70(obj, dlg) e testa a tecla
+                    const u32 ui = h.p_applet + 0x2060u;
+                    u32 fl0 = 0, fl1 = 0;
+                    uc_mem_read(uc, ui + 0xd8u, &fl0, 4);
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, 0x16064a70u, ui, dlg, 0, 0);
+                    pump();
+                    uc_mem_read(uc, ui + 0xd8u, &fl1, 4);
+                    std::printf("    [dialog-act] 0x16064A70(0x%08x, dlg) rc=0x%08x flags 0x%x -> 0x%x draws+%d\n", ui, rc, fl0, fl1, h.draws - before);
+                    for (u32 k : {0xE064u, 0xE020u}) {
+                        const int b2 = h.draws;
+                        const u32 r2 = call_guest(&h, dw[3], dw[4], 0x100u, k, 0);
+                        pump();
+                        std::printf("    [dialog-act] EVT_KEY 0x%04x rc=0x%08x draws+%d\n", k, r2, h.draws - b2);
                     }
                 }
                 if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'c') {   // evento 0x801 (comando) com wp 0x5064 e dwp 0/1 ao tratador do dialogo

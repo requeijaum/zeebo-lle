@@ -740,7 +740,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `EVT 0x801 wp=0x5064` (com `dwp` 0 ou 1) devolve `rc=1` (tratado), sem desenhar: é um evento de comando/foco que mexe em flags do widget (`[ctx+0x38]`, bit `0x40000`).
 - Interpretação (hipótese): o diálogo consome qualquer tecla quando está ativo (bit ligado em `[[ctx]+0x2138]`) e o fechamento real vem de outro caminho (o comando `0x801/0x5064`, ou a tecla tratada por um widget filho). A pergunta objetiva que sobra é qual campo `[[ctx]+0x2138]` é (parte do contexto do applet) e quem o liga.
 
-## 95. Próximos passos naturais
+## 95. O bit que faz o diálogo consumir teclas é ligado por `0x16064A70`, que o harness nunca chama
+
+- O campo `[[ctx]+0x2138]` da seção 94 é `pApplet+0x2138` = o campo `+0xD8` do **controlador de UI** em `pApplet+0x2060`. `ZWHEEL_LLE_WATCH=0x30026B38:4` mostra **uma única** escrita, `0` em `pc=0x16065374` (o `bic #3` de inicialização); nunca vira `1`, nem depois de `0x7B03`.
+- Os setadores do bit 0/1 desse campo em `tectoy.mod` (varredura ARM com `skipdata`): `0x1601FD60`, `0x16064050`, `0x160644E8`, `0x16064AE0`, `0x16064B10`. O principal é `0x16064A70(ui, dado)`: faz `flags |= 2`, guarda `dado` em `+0x18`, grava `[+0xE8] = 2`, faz `flags |= 1` e chama o slot `0x3C` do objeto em `+4`. Tem oito chamadores estáticos (`0x16017400`, `0x1601C248`, `0x1601D868`, `0x16029404`, `0x1604F080`, `0x16054DE4`, `0x1605EBD8`, `0x16061D18`).
+- Medido com o novo `ZWHEEL_LLE_HITPC=0xA,0xB,...` (imprime a primeira execução de cada PC): depois de `0x7B03` **rodam** `0x16041B5C` e `0x16041C40` (o diálogo é montado), mas **nenhum** dos oito chamadores nem `0x16064A70`, `0x1606403C` ou `0x16064468` executa: o diálogo é construído e nunca ativado.
+- Prova do mecanismo: `ZWHEEL_LLE_DIALOG=act` chama `0x16064A70(0x30026A60, dlg)` à mão: os flags passam de `0x0` para `0x3` (a função falha mais adiante em `0x16064B48`, lendo `[0+...]`, depois de gravar os bits) e o tratador do diálogo passa a devolver `rc=1` ("tratado") para `0xE064` e `0xE020`, ou seja, **consome qualquer tecla** como previsto na seção 94. A tela não muda (`draws+0`): consumir a tecla não fecha a mensagem; o fechamento deve ser feito por quem trata a tecla seguinte (o ramo `[ctx+0x14]`) ou por um evento posterior.
+- Falta: quem deveria chamar `0x16064A70` para este diálogo (nenhum dos oito chamadores executa), e o que o tratador seguinte faz com `0xE064`.
+
+## 96. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
