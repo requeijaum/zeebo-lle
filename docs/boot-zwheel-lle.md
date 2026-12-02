@@ -705,7 +705,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_FREE_HEAP=1` (novo, opcional) faz o `FREE` devolver o bloco a uma lista por tamanho e o `malloc` reaproveitá-lo. Efeito medido: o boot padrão passa a dar `PASS draws=1523 timers=170 textos=12 eventos=38` (o padrão sem a variável segue `draws=1574 timers=197 textos=24 eventos=57`), ou seja, a reutilização muda o comportamento do boot (provável dependência de endereços de heap ou `FREE` de blocos não alocados por `MALLOC`), e a execução com `0x7B03` + `VCLOCK=5000` deixa de terminar (4 min 40 s sem concluir), porque sem falta de memória o applet roda para sempre. Por isso a variável fica desligada por padrão e **não** é a correção do boot.
 - Consequência para o plano: antes de analisar o que vem depois de uma troca de tela é preciso limitar a execução por tempo virtual (e não por esgotamento de memória) e entender por que a reutilização de blocos muda os totais.
 
-## 90. Próximos passos naturais
+## 90. O vazamento era do próprio harness (`IEnv` slot 5); o ICM agora falha de outro jeito
+
+- O slot 5 do `IEnv` do harness alocava 0x48 bytes **a cada chamada** (dezenas de milhares por execução com `0x7B03`), esgotando o heap de 31 MB. Agora devolve um único bloco (`ZWHEEL_LLE_NO_IENV_CACHE=1` volta ao comportamento antigo). O gate padrão não muda (`PASS draws=1574 timers=197 textos=24 eventos=57`) e o aviso `[heap] ESGOTADO` some no cenário `0x7B03` + `VCLOCK=5000`.
+- Com o heap sobrando, o `oem-ctor` deixa de ser uma falha do Unicorn e passa a devolver **`rc=0x00000002`** (código de erro do próprio construtor do ICM, `obj=0`): é uma falha lógica real depois da troca de tela, a investigar (o primeiro ponto é o que `0x10CA68D0` testa antes de devolver `2`). `aeecontrols.bar` id 4 continua ausente e o total do cenário segue `textos=0`.
+- `ZWHEEL_LLE_VCLOCK_MAX=ms` (novo) limita o tempo virtual total do relógio virtual. Não encurtou o cenário (2 min 15 s): o tempo vai para os 706 `SendEvent 0x7B0A` e para os 899 timers, que vêm do laço do próprio applet, e não de `pump` do relógio virtual.
+- `ZWHEEL_LLE_TRACE_UAF=1` (com `FREE_HEAP=1`) vigia escrita em bloco já liberado e `FREE` duplo: no boot padrão **não** encontrou nenhum, então a mudança de totais com `FREE_HEAP` (seção 89) não vem de uso após liberar escrita; resta leitura após liberar ou dependência do endereço.
+
+## 91. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

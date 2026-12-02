@@ -223,6 +223,7 @@ struct Harness {
     u32 heap_cur = 0x30010000u;
     u32 heap_lim = 0x31f00000u;
     std::map<u32, u32> blk_size;                       // bloco -> tamanho alinhado (so com ZWHEEL_LLE_FREE_HEAP)
+    std::set<u32> freed_now;                           // blocos que estao na lista livre agora (ZWHEEL_LLE_TRACE_UAF)
     std::map<u32, std::vector<u32>> free_blocks;       // tamanho alinhado -> blocos liberados
     u32 uptime   = 1000u;
 
@@ -364,6 +365,7 @@ static u32 alloc_heap(Harness* h, u32 sz) {
         if (!fl.empty()) {
             const u32 res = fl.back();
             fl.pop_back();
+            h->freed_now.erase(res);
             std::vector<u8> zeros(aligned, 0);
             uc_mem_write(h->uc, res, zeros.data(), zeros.size());
             return res;
@@ -1047,7 +1049,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             const auto it = h->blk_size.find(r0);
             if (it != h->blk_size.end()) {
                 auto& fl = h->free_blocks[it->second];
-                if (std::find(fl.begin(), fl.end(), r0) == fl.end()) fl.push_back(r0);
+                if (std::find(fl.begin(), fl.end(), r0) == fl.end()) { fl.push_back(r0); h->freed_now.insert(r0); }
+                else if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_UAF")) std::printf("    [uaf] FREE duplo de 0x%08x lr=0x%08x\n", r0, lr);
             }
         }
         finish(0);
@@ -2098,7 +2101,9 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (slot <= 1) { out = 1; break; }
             if (slot == 4) { poke(r2, alloc_heap(h, r1)); out = 0; break; }  // ErrMalloc
             if (slot == 5) {  // contexto: bloco cuja vtable é IEnv e +0x10 = AppContext
-                const u32 blk = alloc_heap(h, 0x48);
+                static u32 cached = 0;   // um bloco so: o contexto e sempre o mesmo e a chamada ocorre dezenas de milhares de vezes
+                if (!cached || std::getenv("ZWHEEL_LLE_NO_IENV_CACHE")) cached = alloc_heap(h, 0x48);
+                const u32 blk = cached;
                 const u32 vt = IENV_VT, ctx = APPCTX_OBJ;
                 uc_mem_write(uc, blk, &vt, 4);
                 uc_mem_write(uc, blk + 0x10, &ctx, 4);
@@ -2489,6 +2494,20 @@ static void hook_mem_read(uc_engine* uc, uc_mem_type, uint64_t addr, int size, i
 // Loga escritas na faixa vigiada (o objeto do form) com PC e offset.
 static void hook_mem_write(uc_engine* uc, uc_mem_type, uint64_t addr, int size, int64_t value, void* ud) {
     auto* h = static_cast<Harness*>(ud);
+    if (!h->freed_now.empty() && g_verbose && std::getenv("ZWHEEL_LLE_TRACE_UAF")) {   // escrita do guest em bloco ja liberado
+        auto it = h->blk_size.upper_bound(static_cast<u32>(addr));
+        if (it != h->blk_size.begin()) {
+            --it;
+            static int un = 0;
+            if (h->freed_now.count(it->first) && addr < it->first + it->second && un < 25) {
+                ++un;
+                u32 pcv = 0, lrv = 0;
+                uc_reg_read(uc, UC_ARM_REG_PC, &pcv);
+                uc_reg_read(uc, UC_ARM_REG_LR, &lrv);
+                std::printf("    [uaf] escrita em bloco liberado 0x%08x+0x%x (tam %u) pc=0x%08x lr=0x%08x\n", it->first, static_cast<unsigned>(addr - it->first), it->second, pcv, lrv);
+            }
+        }
+    }
     // ZWHEEL_LLE_WATCH=0xADDR[:len]: loga as primeiras escritas na faixa com PC/LR/valor.
     {
         static const char* wv = std::getenv("ZWHEEL_LLE_WATCH");
@@ -3041,7 +3060,8 @@ int main() {
                 // Relogio virtual: o timer mais proximo dispara no seu instante (disparo unico, como o ISHELL_SetTimer);
                 // callbacks que se rearmam voltam com novo prazo. Horizonte por rodada: ZWHEEL_LLE_VCLOCK=ms (padrao 1000).
                 const u32 horizon = h.uptime + std::max(1, std::atoi(std::getenv("ZWHEEL_LLE_VCLOCK")));
-                while (fired < 400 && !h.timers.empty()) {
+                static const u32 vmax = std::getenv("ZWHEEL_LLE_VCLOCK_MAX") ? static_cast<u32>(std::atoi(std::getenv("ZWHEEL_LLE_VCLOCK_MAX"))) : 0u;   // teto de tempo virtual total (ms)
+                while (fired < 400 && !h.timers.empty() && !(vmax && h.uptime >= vmax)) {
                     auto it = std::min_element(h.timers.begin(), h.timers.end(), [](const Harness::Timer& a, const Harness::Timer& b) { return a.due < b.due; });
                     if (it->due > horizon) break;
                     const Harness::Timer t = *it;
