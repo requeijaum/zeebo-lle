@@ -666,7 +666,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com essa página interativa construída, `EVT_KEY` com `0xE031`, `0xE032` (setas) devolve `rc=0` e não desenha nada, igual à versão de ociosidade (seção 78: o tratador do formulário só responde `1` a qualquer tecla quando recebe o evento certo). `0xE035` (SELECT) depois de `0x7B03` com `VCLOCK=5000` **não terminou em 300 s** (execução abortada pelo `timeout`): é um possível laço infinito/lentidão a investigar, e por isso essa combinação não deve entrar em gate.
 - Falta: investigar o laço do SELECT (`ZWHEEL_LLE_VERBOSE=1` com `timeout` curto, olhando os últimos PCs), e a origem da posição lixo do PNG 282x269.
 
-## 84. Próximos passos naturais
+## 84. Correção: o SELECT não trava, a execução com `0x7B03` é que é lenta
+
+- Retratação da seção 83. Medido com `time`: `ZWHEEL_LLE_VCLOCK=5000 ZWHEEL_LLE_EXTRA_EVENTS=0x7b03:0` leva **2 min 20 s** (contra ~10 s sem o evento) **com ou sem** o SELECT/seta depois; o SELECT devolve `rc=0` imediatamente (`[extra-event] evt=0x100 wp=57397 rc=0`) e o resto do tempo é o restante do boot (portões, `pump`, ~54 mil `CreateInstance` de `0x0102FA3E`, um por agendamento de timer) trabalhando sobre a página interativa recém-construída: `totals draws=408 timers=899 eventos=706`. O "não terminou em 300 s" foi minha soma de quatro execuções sequenciais de ~2,3 min dentro de um `timeout` de 600 s, não um laço do applet.
+- Com o evento extra os portões do harness ficam vermelhos (`RED:oem-ctor` com `ICM ctor ... rc=0xFFFFFFFE`, `RED:bar-resdata` com `LoadResData('fs:/sys/aeecontrols.bar', id=4)` vazio, `FAIL: totals ... textos=0`): eles foram escritos para o boot sem entrada e partem do estado inicial; são instrumentos de exploração com `EXTRA_EVENTS`, não regressão.
+- Pontos reais que o experimento expôs: (1) o ICM (`0x10CA68D0`) falha ao ser construído depois de `0x7B03` (rc `0xFFFFFFFE` é falha do Unicorn, ver seção 78) e (2) `aeecontrols.bar` id 4 não existe nos dumps (o `fs:/sys/aeecontrols.bar` não está disponível), o que impede qualquer widget de controles de se montar como no aparelho.
+
+## 85. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
