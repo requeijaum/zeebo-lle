@@ -956,7 +956,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_HITPC_ALL=1` faz o `HITPC` avisar em **todas** as execuções do PC, não só na primeira. Com `HITPC=0x1607395C` (abre o formulário de mensagem; `r1` = id da string) na cadeia `OEM_POLL2=1 OEM_POLL2_IDS=2`: primeiro `r1=0x05EE` ("Z-Pad connected, press '1' button to continue."), depois `r1=0x05ED` ("Please reconnect Z-Pad.").
 - Ou seja, o ciclo completo roda pelo caminho real do firmware: lista `[]`→`[1]` gera `0x7B03` e a mensagem `0x5EE`; lista `[1]`→`[2]` gera `0x7B04`, destrói o diálogo e abre a mensagem `0x5ED`. A substituição do diálogo (e não um `1` do usuário) é o que o fecha na bancada.
 
-## 124. Próximos passos naturais
+## 124. A tecla SELECT chega ao botão do diálogo, mas não fecha
+
+- A única constante de tecla do `tectoy` é `0xE035` (SELECT) em `0x160418D0`, ao lado de `0xE034`, no fim de um tratador de widget (`0x16041834..0x160418CC`): o botão do diálogo é ativado por SELECT/direita, não por `AVK_1` (que não aparece como constante no módulo).
+- `ZWHEEL_LLE_OEM_KEYS_CREATED=0xE035` entrega a tecla (`vtbl[3]`) a cada um dos últimos 40 objetos criados, depois do `0x7B03` real. O objeto `clsid=0x01028E3F` criado logo depois do diálogo (`0x301B6F90`, filho de `0x301B6F08`) responde `rc=1` (as outras instâncias da mesma classe também; as de `0x01028E35` dão `-2`, falha do harness ao chamar). O tratador do diálogo `0x16041A6C` recebe então uma rajada de eventos (`0x800`, `0x801`, `0x100`, `0x101`, `0x104`, `0x110`), mas o destrutor `0x160419C4` **não** executa e `[pApplet+0x33EC]` continua `0x301B6F08`.
+- Leitura: a ativação do botão chega ao tratador do diálogo, mas o comando que fecha não é gerado (ou o diálogo trata e não destrói). A chamada solta aos 40 objetos mistura widgets que não são do diálogo, então a rajada não prova que a causa seja o botão; falta chamar **só** o botão `0x301B6F90` e comparar os eventos que o diálogo recebe antes e depois.
+
+## 125. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

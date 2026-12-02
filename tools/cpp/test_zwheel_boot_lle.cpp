@@ -3471,6 +3471,20 @@ int main() {
                                     std::printf("    [oem-cmd] evt 0x800 wp=0x%04x rc=%u saida=%08x %08x %08x %08x\n", wp, rc4, ov[0], ov[1], ov[2], ov[3]);
                                 }
                             }
+                            if (const char* kc = std::getenv("ZWHEEL_LLE_OEM_KEYS_CREATED")) {   // tecla a cada objeto criado depois do diálogo (HandleEvent = vtbl[3])
+                                const u32 kk = static_cast<u32>(std::strtoul(kc, nullptr, 0));
+                                const size_t nobj = h.created.size();
+                                for (size_t i = nobj > 40 ? nobj - 40 : 0; i < nobj; ++i) {
+                                    const auto c = h.created[i];
+                                    u32 he2 = 0;
+                                    if (!c.obj || !c.vt || uc_mem_read(uc, c.vt + 12u, &he2, 4) != UC_ERR_OK || he2 < 0x10000000u) continue;
+                                    const u32 rc5 = call_guest(&h, he2, c.obj, 0x100u, kk, 0);
+                                    u32 now = 0;
+                                    uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);
+                                    std::printf("    [oem-created] clsid=0x%08x obj=0x%08x he=0x%08x AVK 0x%04x rc=%u dialogo=0x%08x\n", c.clsid, c.obj, he2, kk, rc5, now);
+                                }
+                                pump();
+                            }
                             u32 fl = 0;
                             uc_mem_read(uc, h.p_applet + 0x2138u, &fl, 4);
                             std::printf("    [oem-keys] [pApplet+0x2138]=0x%08x\n", fl);
