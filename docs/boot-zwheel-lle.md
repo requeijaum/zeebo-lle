@@ -896,7 +896,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
   Os chamadores `0x16034888` (horizontal) e `0x16034908` (vertical) de `0x16034964` confirmam o eixo; os códigos internos `0x10..0x13` da seção 103 são traduzidos por `0x16034914` para essas teclas.
 - Resultado: a entrada do controle chega ao applet **pelo caminho real do `tectoy`**, sem chamar o `HandleEvent` à mão; o harness só precisa servir o `IHID` e o dispositivo (seções 101 a 102 e 114). Os botões digitais (por exemplo o "1" do diálogo) usam outro campo do relatório, ainda não decodificado.
 
-## 116. Próximos passos naturais
+## 116. O caminho HID do `tectoy` é só analógico; os botões digitais não passam por ele
+
+- `0x16034C30` (sinal do dispositivo) chama `ReadReport` (slot 10) e `0x16034760(applet, ctx)`; essa função inteira (`0x16034760..0x1603490C`) só calcula **quatro bits de direção** em `r4` (bit0 = X alto, bit1 = X baixo, bit2 = Y alto, bit3 = Y baixo, com zona morta de 25%/75% sobre a faixa dos descritores e o fator `[applet+0x35D0]`), compara com o estado anterior em `[ctx+0x198]` e emite **pressionar** (`0x16034964` → `0x1606DDBC`) ou **soltar** (`0x16034A30` → `0x1606DE5C`) para os códigos internos `0x10..0x13`. Não lê nenhum campo de botão do relatório.
+- Conclusão: o botão "1" da mensagem `0x5EE` não chega por este caminho. Os botões digitais do Z-Pad chegam ao applet como teclas comuns entregues pelo sistema (`EVT_KEY`/`AVK_*`), no mesmo canal do teclado, portanto fora do `IHID`. Isso casa com o resultado das seções 92 e 120 (teclas `0xE064`, `0xE020`, `0xE021` entregues direto ao applet com `rc=0`): o `tectoy` só reage às setas analógicas via HID e deixa o resto da tela para o tratador de teclas do diálogo.
+- O que isso fecha: não há "campo de botões" a decodificar no relatório. O que continua em aberto é qual tecla comum fecha o diálogo `0x5EE` e por qual tratador, ou seja, a pergunta da seção 94 (`0x16041A6C` testa o bit 0 de `[[ctx]+0x2138]`), não o HID.
+
+## 117. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
