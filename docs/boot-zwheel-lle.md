@@ -849,7 +849,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Medido: `0x107ADE54` **não** executa no boot do harness, nem o monitor. O registro do monitor repete o contrato do `IHID` que o harness já serve (slots 6, 3, 4 e 5), então um teste possível é chamar `0x107ADE54` à mão com um `ctx` válido e depois disparar o sinal.
 - Novo: `ZWHEEL_LLE_PEEK=0xA,0xB` (com `ZWHEEL_LLE_DIALOG=1` e eventos extras) imprime 4 palavras de cada endereço do guest depois dos eventos, para conferir o mapeamento.
 
-## 110. Próximos passos naturais
+## 110. O registro do monitor OEM roda no harness; a enumeração esbarra no ponteiro do auxiliar
+
+- `ZWHEEL_LLE_OEM_HID=1|2` (com `ZWHEEL_LLE_DIALOG=1` e um evento extra, `VCLOCK=5000 VCLOCK_MAX=8000`) chama `0x107ADE54(ctx)` à mão com `ctx[0] = IShell` (`=1`) ou `ctx[0] = &IShell` (`=2`, um nível de indireção a mais) e captura o sinal do monitor.
+- `=1` falha cedo (`UC_ERR_FETCH_UNMAPPED pc=0xE12FFF1E` em `0x105D3DCC`: o auxiliar `0x105D3D78` desreferencia `ctx[0]` duas vezes). `=2` passa: `[ISCB] sinal do monitor OEM: callback=0x10D6DC90 ctx=0x301A8CC8`, ou seja, o registro do monitor roda até a criação do sinal, como no `tectoy`.
+- Disparando o monitor (`0x10D6DC90(ctx)`) ele sai logo (`rc=0x2F007100`, `draws+0`) porque a enumeração `0x10D55D08` falha antes: `0x10F4AA1C(hid, IID 0x0106C3FD, 0, 0, &out)` não devolve o objeto e o código cai em um `DBGPRINTF` cujo ponteiro de funções auxiliares (um global do módulo OEM, endereço calculado em `0x10D55D6C` a partir de um literal relativo) não é o do harness (`pc=0x10D55D84`, leitura de `[r0+0x9C]` com `r0=0x101145CD`). O endereço que o código monta (`0x1098885D`, ímpar) mostra que há uma convenção de acesso a globais (tabela de globais do módulo, não um endereço simples) que eu ainda não decodifiquei, então não sei onde pôr o ponteiro das funções auxiliares para esse trecho.
+- Estado: confirmado que o monitor OEM usa o mesmo contrato do `IHID` (slot 6 com o sinal), e que a chamada de enumeração precisa de mais de um método do `IHID` (a consulta com o IID `0x0106C3FD`, provavelmente o mesmo tipo de evento da seção 100) e de um global do módulo OEM inicializado. Os dois são trabalho de inicialização do módulo OEM, que fica para o LLE do serviço OEM.
+
+## 111. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

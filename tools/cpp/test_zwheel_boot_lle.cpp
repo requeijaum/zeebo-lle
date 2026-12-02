@@ -138,6 +138,7 @@ static constexpr u32 IFONT_OBJ  = 0x2f002a00u, IFONT_VT  = 0x2f002b00u;
 static constexpr u32 IENV_OBJ   = 0x2f002c00u, IENV_VT   = 0x2f002d00u;
 static constexpr u32 IBMP_OBJ   = 0x2f002e00u, IBMP_VT   = 0x2f002f00u;
 static constexpr u32 IHEAP_OBJ  = 0x2f003100u, IHEAP_VT  = 0x2f003300u;
+static u32 g_oem_cb = 0, g_oem_ctx = 0;   // monitor OEM (0x10D6DC90) e seu contexto
 static u32 g_hid_cb = 0, g_hid_ctx = 0, g_hid_pending = 0, g_hid_cb2 = 0, g_hid_ctx2 = 0;   // 2o sinal: por dispositivo   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
 static constexpr u32 ISCB_OBJ   = 0x2f003400u, ISCB_VT   = 0x2f003500u;
 static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
@@ -2359,6 +2360,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
+            if (slot == 3 && r1 == 0x10d6dc90u && std::getenv("ZWHEEL_LLE_OEM_HID")) {   // monitor de dispositivos do modulo OEM
+                g_oem_cb = r1;
+                g_oem_ctx = r2;
+                std::printf("    [ISCB] sinal do monitor OEM: callback=0x%08x ctx=0x%08x\n", r1, r2);
+                out = 0;
+                break;
+            }
             poke(r1, ISIG_OBJ); poke(r2, ISIG_OBJ); poke(r3, ISIG_OBJ);
             out = 0;
             break;
@@ -3319,6 +3327,29 @@ int main() {
                         const u32 r2 = call_guest(&h, dw[3], dw[4], 0x100u, k, 0);
                         pump();
                         std::printf("    [dialog-act] EVT_KEY 0x%04x rc=0x%08x draws+%d\n", k, r2, h.draws - b2);
+                    }
+                }
+                if (std::getenv("ZWHEEL_LLE_OEM_HID")) {
+                    // Inicializa o monitor OEM a mao: 0x107ADE54(ctx) com ctx = {IShell, 0, 0, 0, ...} (o padrao do tectoy, seção 99).
+                    const u32 octx = alloc_heap(&h, 0x100u);
+                    const u32 zeros[8] = {0};
+                    uc_mem_write(uc, octx, zeros, sizeof(zeros));
+                    // ctx[0]: o auxiliar 0x105D3D78 desreferencia duas vezes; ZWHEEL_LLE_OEM_HID=2 passa um nivel de indirecao a mais.
+                    u32 first = ISHELL_OBJ;
+                    if (std::getenv("ZWHEEL_LLE_OEM_HID")[0] == '2') {
+                        const u32 cell = alloc_heap(&h, 16u);
+                        uc_mem_write(uc, cell, &first, 4);
+                        first = cell;
+                    }
+                    uc_mem_write(uc, octx, &first, 4);
+                    const u32 rc = call_guest(&h, 0x107ade54u, octx, 0, 0, 0);
+                    std::printf("    [oem-hid] 0x107ADE54(ctx 0x%08x) rc=0x%08x callback=0x%08x ctx=0x%08x\n", octx, rc, g_oem_cb, g_oem_ctx);
+                    if (g_oem_cb) {
+                        g_hid_pending = 1;
+                        const int before = h.draws;
+                        const u32 rc2 = call_guest(&h, g_oem_cb, g_oem_ctx, 0, 0, 0);
+                        pump();
+                        std::printf("    [oem-hid] monitor rc=0x%08x draws+%d\n", rc2, h.draws - before);
                     }
                 }
                 if (const char* pk = std::getenv("ZWHEEL_LLE_PEEK")) {   // ZWHEEL_LLE_PEEK=0xA,0xB: 4 palavras de cada endereco do guest
