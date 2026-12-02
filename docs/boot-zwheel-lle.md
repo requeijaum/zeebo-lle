@@ -638,7 +638,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com `VCLOCK=5000`: `INFO:anim-form estado=3` (a animação de abertura termina **sozinha**, sem repetir callbacks) e `PASS draws=308 timers=27 textos=12 eventos=38`; com 60000 igual. São menos repinturas que no modo padrão (`draws=1574`, 286 `Update`) porque agora cada quadro é pintado uma vez por prazo real e não uma vez por rodada. O modo padrão continua sendo o do gate (limiares do teste foram ajustados a ele).
 - Pendente: com o relógio virtual a tela de instruções ainda não chega ao quadro final (`textos=12`), e a saída do Z-Pad por CLR continua sem efeito visível; o próximo passo é rodar o relógio virtual com CLR e mais rodadas e conferir qual formulário o applet empilha.
 
-## 80. Próximos passos naturais
+## 80. A tela do Z-Pad é a do tempo ocioso (120 s), não um passo do boot
+
+- Com o relógio virtual, o estado do boot fica explícito (`ZWHEEL_LLE_CLR_RUN=1` imprime os timers): depois da abertura restam **dois** timers, `0x160014ac` (6000 ms, `puser=0x300FD990`, o fim da animação de boas-vindas) e `0x160716E4` (**120000 ms**, `puser=pApplet`).
+- Quadro final com `VCLOCK=20000`: continua a tela "Bem-Vindo ao zeebo!" (GIF de 640x480, 256 cores: texto "Conecte-se a um mundo de jogos, internet e conteúdos educacionais.", botões jogue/navegue/aprenda e a bandeira do Brasil, conferido por visão), sem painel do Z-Pad. Com `VCLOCK=130000` o timer de 120 s dispara e aparece, no `Update` #41, a página de instruções do Z-Pad completa, inclusive o último parágrafo "Para escolher um item, selecione-o pressionando o botão Confirmar (1)." (texto lido do log `[DrawText]`).
+- Conclusão: a página do Z-Pad é uma tela de **ociosidade/atração** que o applet mostra depois de 2 minutos sem entrada (o timer `0x160716E4`), coerente com a referência (a Z-Wheel em atração monta e desmonta telas sem parar). O modo padrão do harness chegava a ela porque redispara todos os timers a cada rodada, ignorando os prazos. Isso explica por que CLR/setas "não fazem nada" ali: o caminho de uso real é outro (o menu de abertura recebe a entrada) e o próximo passo é entregá-la com o relógio virtual na tela de boas-vindas (botões jogue/navegue/aprenda), antes dos 120 s.
+- O gate continua no modo padrão; o relógio virtual é opcional (`ZWHEEL_LLE_VCLOCK=ms`).
+
+## 81. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

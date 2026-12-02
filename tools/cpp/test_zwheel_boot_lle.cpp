@@ -3163,7 +3163,9 @@ int main() {
                 const u32 rcc = call_guest(&h, h.app_hevt, h.p_applet, 0x100u, 0xE030u, 0);
                 u32 b610 = 0;
                 uc_mem_read(uc, h.p_applet + 0x3610u, &b610, 4);
-                std::printf("    [clr-run] CLR rc=%u app+0x3610=0x%08x timers=%zu\n", rcc, b610, h.timers.size());
+                std::printf("    [clr-run] CLR rc=%u app+0x3610=0x%08x timers=%zu uptime=%u\n", rcc, b610, h.timers.size(), h.uptime);
+                for (size_t ti = 0; ti < h.timers.size() && ti < 6; ++ti)
+                    std::printf("    [clr-run]   timer ms=%u pfn=0x%08x puser=0x%08x due=%u\n", h.timers[ti].ms, h.timers[ti].pfn, h.timers[ti].puser, h.timers[ti].due);
                 for (int r = 0; r < nr; ++r) {
                     fired = 0;
                     const int before = h.draws;
