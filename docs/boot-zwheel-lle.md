@@ -933,7 +933,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `N=0` (some o id 1): **nenhum** `0x7B04` é enviado (um único `[shell-slot21]`, o do primeiro disparo), o diálogo continua `0x301B6F08`. Não sei por que: o ramo de `0x7B04` do monitor (`0x10D6DE00` em VA real, seção 109) pode exigir uma lista nova não vazia, ou outro estado em `ctx+4/ctx+8`; a hipótese de que a contagem `0` sai antes do laço de comparação é provável (o laço `0x10D6DE20` só roda se `[sp+8] != 0`), mas não a confirmei.
 - Consequência: o tratador de "controle desconectado" (`0x5ED`) não foi exercido neste caminho real; para testá-lo é preciso trocar a lista por outra não vazia sem o id 1 (por exemplo `[2]`), que o stub atual não oferece (ele devolve sempre `1..N`).
 
-## 122. Próximos passos naturais
+## 122. `0x7B04` pelo caminho real: lista `[1]` → `[2]` substitui o diálogo por outro
+
+- `ZWHEEL_LLE_OEM_POLL2_IDS="2"` (com `OEM_POLL2=1`) faz o stub devolver exatamente os ids dados no segundo disparo (e define a contagem), em vez de `1..N`.
+- Resultado: com a lista indo de `[1]` para `[2]` o monitor envia **`0x7B04`** (`[shell-slot21] r3=0x00007B04 lr=0x10D6DED4`, o ramo "sumiu" da seção 109) e o diálogo antigo é destruído (`0x160419C4`, `lr=0x10426B03`); `[pApplet+0x33EC]` passa de `0x301B6F08` para `0x303092B0`, ou seja, o applet monta o diálogo de desconexão (`0x5ED`, "Please reconnect Z-Pad.") no lugar do de conexão. Nessa corrida **não** apareceu um segundo `0x7B03` para o id 2 novo: o monitor trata a remoção e para (não verifiquei se isso vale sempre ou só neste layout de listas).
+- Fecha a pergunta da seção 121: o `0x7B04` sai do monitor pelo caminho real, com o contrato do `IHID` já servido, e o diálogo muda de acordo com o estado do controle.
+
+## 123. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

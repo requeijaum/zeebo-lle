@@ -2186,9 +2186,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 const u32 ndev_base = (!g_oem_polled && ni) ? static_cast<u32>(std::strtoul(ni, nullptr, 0))
                                                         : (nd ? static_cast<u32>(std::strtoul(nd, nullptr, 0)) : 1u);
                 const u32 ndev = g_oem_ndev_override >= 0 ? static_cast<u32>(g_oem_ndev_override) : ndev_base;
-                if (r2) for (u32 k = 0; k < ndev && k < r3; ++k) { const u32 id = k + 1; uc_mem_write(uc, r2 + 4u * k, &id, 4); }
-                if (outp) uc_mem_write(uc, outp, &ndev, 4);
-                std::printf("    [IHID] lista iid=0x%08x buf=0x%08x n=%u -> %u dispositivo(s)\n", r1, r2, r3, ndev);
+                std::vector<u32> ids_v;   // ZWHEEL_LLE_OEM_POLL2_IDS="2,3": ids do 2o disparo (define tambem a contagem)
+                if (g_oem_ndev_override >= 0) if (const char* ie = std::getenv("ZWHEEL_LLE_OEM_POLL2_IDS"))
+                    for (const char* q = ie; *q;) { char* en = nullptr; const u32 v = static_cast<u32>(std::strtoul(q, &en, 0)); if (en == q) break; ids_v.push_back(v); q = (*en == ',') ? en + 1 : en; }
+                const u32 ndev2 = ids_v.empty() ? ndev : static_cast<u32>(ids_v.size());
+                if (r2) for (u32 k = 0; k < ndev2 && k < r3; ++k) { const u32 id = ids_v.empty() ? k + 1 : ids_v[k]; uc_mem_write(uc, r2 + 4u * k, &id, 4); }
+                if (outp) uc_mem_write(uc, outp, &ndev2, 4);
+                std::printf("    [IHID] lista iid=0x%08x buf=0x%08x n=%u -> %u dispositivo(s)\n", r1, r2, r3, ndev2);
                 out = 0;
                 break;
             }
