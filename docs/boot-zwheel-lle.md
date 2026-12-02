@@ -863,7 +863,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Leitura provável (não verificada): o "módulo" desse código tem a base `0x10988860`/`0x1098885C` e a palavra em `0x1098885C` (`0x1145CDD0`, um endereço da região RW `0x1140C000..`) é o ponteiro das funções auxiliares que o carregador do sistema grava; o literal carrega o bit Thumb por usar o endereço da função de entrada, e o código real não depende do alinhamento porque faz `bic` no endereço, o que o trecho em `0x10D55D74` não mostra. A conferência decisiva é ler o que existe em `0x1145CDD0` no harness (se é a tabela de funções auxiliares do OEM ou zeros).
 - Próximo passo: `ZWHEEL_LLE_PEEK=0x1145CDD0,0x1145CDD4` para ver se a tabela existe e, se for zeros, preenchê-la com o mesmo `AEEHelperFuncs` que o `tectoy` usa (`0x10A7440C`) e repetir `OEM_HID=2`.
 
-## 112. Próximos passos naturais
+## 112. Medido: o alvo do ponteiro (`0x1145CDD0`) está zerado no harness
+
+- `ZWHEEL_LLE_PEEK=0x1145CDD0,0x1145CDD4,0x10A7440C`: `0x1145CDD0` e `0x1145CDD4` são **zeros**; `0x10A7440C` (a tabela `AEEHelperFuncs` real do firmware, a mesma de `AEE_HELPER_TABLE_VA`) tem ponteiros válidos (`0x107C5C4D`, `0x107C5C55`, `0x109AA13D`, ...).
+- Então, se a palavra em `0x1098885C` (`0x1145CDD0`) é de fato o ponteiro das funções auxiliares do módulo OEM, o carregador do sistema deveria ter copiado a tabela real para `0x1145CDD0`, e o harness não o fez: o `DBGPRINTF` do módulo cairia em um ponteiro nulo (`bx` para `0`). Isso casa com a ordem de grandeza do fault (um endereço derivado de `0x1145CDD0`), mas o desalinhamento de `g` (seção 111) continua sem explicação e a rotação exata não bate, então **não** tratei isso como causa confirmada.
+- Experimento que decide (não feito): copiar `0x10A7440C..+0x200` para `0x1145CDD0` e repetir `OEM_HID=2`; se o monitor avançar além do `DBGPRINTF`, a hipótese está certa e o harness ganha a inicialização que falta para o módulo OEM de entrada.
+
+## 113. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
