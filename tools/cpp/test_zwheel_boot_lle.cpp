@@ -138,6 +138,7 @@ static constexpr u32 IFONT_OBJ  = 0x2f002a00u, IFONT_VT  = 0x2f002b00u;
 static constexpr u32 IENV_OBJ   = 0x2f002c00u, IENV_VT   = 0x2f002d00u;
 static constexpr u32 IBMP_OBJ   = 0x2f002e00u, IBMP_VT   = 0x2f002f00u;
 static constexpr u32 IHEAP_OBJ  = 0x2f003100u, IHEAP_VT  = 0x2f003300u;
+static u32 g_hid_cb = 0, g_hid_ctx = 0;   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
 static constexpr u32 ISCB_OBJ   = 0x2f003400u, ISCB_VT   = 0x2f003500u;
 static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
 static constexpr u32 IFILE_VT   = 0x2f003800u;
@@ -2139,6 +2140,14 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_HID"))
                 std::printf("    [IHID] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
             if (slot <= 1) { out = 1; break; }
+            if (slot == 4 && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
+                // slot 4 do IHID (lido no callback 0x1601E968..): GetEvent(this, id, &ev). ev[0]=tipo 0x0106C3FD,
+                // ev[+0xC]=indicador (ZWHEEL_LLE_HID_EVENT=1 conectado, 0 desconectado), ev[+0x10]=id do dispositivo.
+                const u32 conectado = static_cast<u32>(std::strtoul(std::getenv("ZWHEEL_LLE_HID_EVENT"), nullptr, 0)) ? 1u : 0u;
+                const u32 ev[5] = {0x0106C3FDu, 0, 0, conectado, r1};
+                uc_mem_write(uc, r2, ev, sizeof(ev));
+                std::printf("    [IHID] GetEvent id=%u -> tipo 0x0106C3FD conectado=%u\n", r1, conectado);
+            }
             out = 0;
             break;
         }
@@ -2306,6 +2315,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                                 "lr=0x%08x tramp=0x%08x\n",
                                 slot, shown, r0, r1, r2, r3, lr, pc_now);
                 }
+            }
+            if (slot == 3 && lr == 0x1602fc54u && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
+                // 0x1602FC30(this+8, callback, ctx, 0, &id): guarda o callback do HID (0x1601E968) e o contexto, sem
+                // gravar em cima do codigo (o stub generico grava ISIG_OBJ em r1/r2/r3).
+                g_hid_cb = r1;
+                g_hid_ctx = r2;
+                std::printf("    [ISCB] sinal do HID: callback=0x%08x ctx=0x%08x\n", r1, r2);
+                out = 0;
+                break;
             }
             poke(r1, ISIG_OBJ); poke(r2, ISIG_OBJ); poke(r3, ISIG_OBJ);
             out = 0;
@@ -3267,6 +3285,12 @@ int main() {
                         pump();
                         std::printf("    [dialog-act] EVT_KEY 0x%04x rc=0x%08x draws+%d\n", k, r2, h.draws - b2);
                     }
+                }
+                if (std::getenv("ZWHEEL_LLE_HID_EVENT") && g_hid_cb) {   // dispara o sinal do HID: callback(ctx)
+                    const int before = h.draws;
+                    const u32 rc = call_guest(&h, g_hid_cb, g_hid_ctx, 0, 0, 0);
+                    pump();
+                    std::printf("    [hid-signal] callback 0x%08x(ctx 0x%08x) rc=0x%08x draws+%d\n", g_hid_cb, g_hid_ctx, rc, h.draws - before);
                 }
                 if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'w') {   // widget do dialogo ([[dlg+0x38]+0x64], onde o tratador 0x16041A6C foi registrado)
                     u32 holder = dw[14], wdg = 0, wvt = 0, whe = 0;

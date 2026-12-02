@@ -778,7 +778,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Aviso de leitura: o ponto de entrada `0x1601E968` calculado pelo `pc` relativo começa com um `DBGPRINTF` e um salto para o epílogo (`0x1601EB6C`); o laço que lê o evento começa em `0x1601E9B8`. Pode ser que o ponteiro de callback seja outro ou que `0x1601E968` seja um trecho de asserção anterior; deixo em aberto qual é o ponto de entrada correto antes de chamá-lo.
 - Próximo passo seguro (sem inventar contrato): vigiar com `ZWHEEL_LLE_HITPC` se `0x1602FC30` e `0x16087614` executam no boot (o construtor só chega até aí se o `IHID` e a classe `0x01041207` forem aceitos), e quais PCs do callback executam quando eu chamo o slot 6 do `IHID` à mão.
 
-## 100. Próximos passos naturais
+## 100. O callback do HID é `DeviceConnectCB` (`Joystick.c:847`) e funciona como laço sobre eventos
+
+- As strings do próprio código dão o nome: `0x1601E968` imprime `*dbgprintf-%d* Joystick.c:847 DeviceConnectCB...` e, em vez de terminar, salta para o **cabeçalho do laço** em `0x1601EB6C` (não é epílogo, como eu havia suposto na seção 99): `while (hid->vtbl[5](hid, &id, &x, 0) == 0) { ... }`, com `id` em `sp+0x10` e `x` em `sp+0xC`. Quando o slot 5 do `IHID` devolve `0`, o corpo (`0x1601E9B8`) lê o evento com o **slot 4** (`GetEvent(hid, id, &ev)`), compara `ev[0]` com `0x0106C3FD` ou `0x0106C3FC` e, pelo indicador `ev[+0xC]`, chama `0x16084A10` (indicador 0) ou `0x16087528` (indicador ≠ 0). Quando o slot 5 devolve outro valor, o laço acaba (`0x1601EB94`).
+- Corrige a seção 99 (o "ponto de entrada duvidoso" era um erro de leitura meu: `0x1601E968` é mesmo o callback, e o laço começa em `0x1601EB6C`).
+- No harness, o sinal fica com `callback=0x1601E968 ctx=0x300D4950` (capturado com `ZWHEEL_LLE_HID_EVENT=1`, que também não deixa mais o stub genérico do `ISCB` gravar `ISIG_OBJ` em cima do código do callback, o que acontecia nas chamadas com `r1`/`r2` apontando para código). Chamando o callback à mão depois do boot (`ZWHEEL_LLE_HID_EVENT=1`) o laço sai logo (`rc=0x2F007000`, `draws+0`): o stub do `IHID` não foi alcançado nessa chamada (`[IHID]` não aparece com `TRACE_HID`), então a causa de o slot 5 não devolver `0` ainda está aberta: falta confirmar se `[ctx+4]` é mesmo o `IHID_OBJ` do harness no momento da chamada.
+- O que isso já dá de firme: o conjunto mínimo para o `tectoy` receber um evento de conexão é `slot 5 = 0` uma vez (com `id` em `[r2-4]`) e `slot 4` escrevendo `ev = {0x0106C3FD, ..., [+0xC] = 1, [+0x10] = id}`; o harness ainda não consegue provar o efeito.
+
+## 101. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
