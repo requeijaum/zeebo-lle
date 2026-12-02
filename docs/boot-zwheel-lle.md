@@ -809,7 +809,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Medido: o sinal roda (`IDEV` slot 10, `rc=0`, `0x16034C30` executa), mas com relatório e descritores de zeros nada muda (`draws+0`, `0x1607395C` não executa), como esperado; o `0x7B03` ainda não vem daqui.
 - Lacuna: o formato do relatório e dos descritores (slots 11/12) não é conhecido pelos dumps. Para ver o `tectoy` gerar teclas basta o `IDEV` slot 10 gravar valores nos eixos e os slots 11/12 gravarem min/máx coerentes; não escrevo esses bytes sem saber o formato, então esta frente para aqui.
 
-## 104. Próximos passos naturais
+## 104. O `tectoy` não gera `0x7B03`/`0x7B04`: quem os envia é o sistema
+
+- Varredura do `tectoy.mod` por `0x7B02`, `0x7B03`, `0x7B04` e `0x7B0A`: como constante de 32 bits só há `0x7B02` (em `0x16035544`), `0x7B04` (`0x1606B868`, o literal do `switch` da seção 82) e `0x7B0A` (`0x1606A438`, `0x16074FB4`, `0x160781F0`); `0x7B03` não existe como literal (o `switch` o compara por `sub ip, r0, #0x7b00; subs ip, ip, #3`, ou seja, só **recebe**). Nenhuma instrução monta `0x7B03` ou `0x7B04` para enviar.
+- `0x7B0A` tem uso diferente: em `0x160785A4` é o argumento de uma consulta ao shell (`shell->vtbl[0x54/4](shell, 0, 0x7B0A, ...)`), uma propriedade, não um evento enviado.
+- O `tectoy` só envia teclas ao RootForm pelo `0x16034A30`/`0x16034964` (analógico → `0x10..0x13`, seção 103). Logo `0x7B02..0x7B04` são eventos de sistema (OEM) entregues ao `HandleEvent` do applet, como a seção 82 já sugeria; o harness só os produz via `EXTRA_EVENTS`. Para ver esses eventos nascerem é preciso olhar o lado do firmware (`APPS.bin`, módulo OEM): procurar quem chama `ISHELL_SendEvent`/`PostEvent` com `0x7B03`/`0x7B04` e em que condição (provavelmente o gerenciador de entrada quando o `IHID` abre/fecha um dispositivo).
+
+## 105. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
