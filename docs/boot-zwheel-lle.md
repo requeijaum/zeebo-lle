@@ -770,7 +770,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Hipótese, ainda não testada: quem emite `0x1000` é um widget de botão com foco (a imagem/texto do "botão 1" do formulário) e o formulário só o cria quando o `0x7B03` vem do HID real, com o contexto do controle ligado (`IHID`, seção 73), que o harness serve como casca vazia.
 - Estado desta frente: a mensagem é montada, adicionada ao RootForm e recebe teclas até o tratador do diálogo; o fechamento depende do `IHID` real e não consegui reproduzi-lo sem inventar o contrato do `IHID`.
 
-## 99. Próximos passos naturais
+## 99. O contrato do `IHID` lido no código do `tectoy`
+
+- O construtor do invólucro do HID (`0x16086534`, seção 73) faz, na ordem: `CreateInstance(0x0106C411)` (o `IHID`, em `this+4`; falha = a mensagem `Unable to create USB HID interface`), `CreateInstance(0x01041207)` (em `this+8`; é a classe que o harness serve como `ISCB`), `0x1602FC30(this+8, desc, this, 0, &this+0xC)` com `desc = 0x1601E968` (cria um sinal/ouvinte ligado ao callback `0x1601E968` com contexto `this` e devolve o identificador em `this+0xC`) e, se isso deu certo, chama o **slot 6 do IHID** (`vtbl+0x18`) com esse identificador, e `0x16087614(this)`. Em resumo: o `IHID` recebe um sinal e deve dispará-lo quando algo acontece com o controle.
+- O callback de eventos (a partir de `0x1601E9B8`, contexto `this`) lê o evento com `0x1602FA14(this->hid, id, &ev)`, que é o **slot 4 do IHID** (`vtbl+0x10`), e olha o tipo em `ev[0]`: `0x0106C3FD` ou `0x0106C3FC`. Com o tipo reconhecido testa `ev[+0xC]` (um indicador) e `ev[+0x10]` (o id do dispositivo): se `ev[+0xC] == 0` chama `0x16084A10(this)`, senão `0x16087528(this)`, e depois atualiza o estado pelo ponteiro em `[this+0x350]` com `0x1606DEA4` (os dois nomes que sobram, "desconectou" e "conectou", são deduzidos da mensagem `0x7B03/0x7B04` e **não** foram confirmados no código chamado).
+- O que o harness serve hoje (seção 73): slots 0/1 de refcount e `SUCCESS` nos demais, sem nunca criar o sinal nem escrever evento algum. Ou seja, nenhum evento do controle existe e a mensagem de "conectado/desconectado" só aparece quando eu injeto `0x7B03`/`0x7B04` à mão.
+- Aviso de leitura: o ponto de entrada `0x1601E968` calculado pelo `pc` relativo começa com um `DBGPRINTF` e um salto para o epílogo (`0x1601EB6C`); o laço que lê o evento começa em `0x1601E9B8`. Pode ser que o ponteiro de callback seja outro ou que `0x1601E968` seja um trecho de asserção anterior; deixo em aberto qual é o ponto de entrada correto antes de chamá-lo.
+- Próximo passo seguro (sem inventar contrato): vigiar com `ZWHEEL_LLE_HITPC` se `0x1602FC30` e `0x16087614` executam no boot (o construtor só chega até aí se o `IHID` e a classe `0x01041207` forem aceitos), e quais PCs do callback executam quando eu chamo o slot 6 do `IHID` à mão.
+
+## 100. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
