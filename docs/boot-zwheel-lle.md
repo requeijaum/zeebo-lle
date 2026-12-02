@@ -631,7 +631,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - **O tratador de tecla do formulário é `0x16067300`:** são duas instruções, `mov r0,#1; bx lr`. Isso confirma, com o módulo, o que a referência dizia de `0x77300`: o formulário do Z-Pad devolve "tratei" para **qualquer** tecla. Portanto, na tela de instruções as setas não chegam a rolar o texto por esse caminho; só CLR/atalhos (`0xE030`, `0xE04A`, `0xE063`, `0xE065`) têm efeito, via o tratador do applet.
 - Falta: a ação de CLR (o bit `0x10000000` de `app+0x3610`) não muda o framebuffer sozinha; falta entregar o ciclo de eventos que o applet usa para sair da tela (timer/`pump`) e ver qual tela vem depois, que é o que torna a Z-Wheel navegável.
 
-## 79. Próximos passos naturais
+## 79. Relógio virtual de timers (opcional) e o que o CLR faz
+
+- `ZWHEEL_LLE_CLR_RUN=N` manda CLR (`EVT_KEY 0xE030`, `rc=1`) e roda N rodadas de timers. Resultado no modo padrão: `app+0x3610 = 0x56400000` **já** tinha o bit `0x10000000` antes do CLR, o framebuffer não muda e a lista de timers cresce ~356 por rodada. Causa no harness: o modo padrão nunca tira um timer da lista ao disparar (`ISHELL_SetTimer` é de disparo único) e relê a lista inteira a cada rodada, o que só serve para repetir animações.
+- `ZWHEEL_LLE_ONESHOT_TIMERS=1` (remove ao disparar, sem relógio) quebra o boot (`draws=266 textos=0`), porque nada avança o tempo. Por isso foi criado o **relógio virtual**: `ZWHEEL_LLE_VCLOCK=ms` guarda o prazo (`uptime + ms`) em cada `SetTimer`, dispara sempre o timer mais próximo (disparo único; os que se rearmam voltam com novo prazo), avança `GetUpTimeMS` só pelo escalonador e cada `pump` cobre `ms` de tempo virtual (500 a 60000 ms).
+- Com `VCLOCK=5000`: `INFO:anim-form estado=3` (a animação de abertura termina **sozinha**, sem repetir callbacks) e `PASS draws=308 timers=27 textos=12 eventos=38`; com 60000 igual. São menos repinturas que no modo padrão (`draws=1574`, 286 `Update`) porque agora cada quadro é pintado uma vez por prazo real e não uma vez por rodada. O modo padrão continua sendo o do gate (limiares do teste foram ajustados a ele).
+- Pendente: com o relógio virtual a tela de instruções ainda não chega ao quadro final (`textos=12`), e a saída do Z-Pad por CLR continua sem efeito visível; o próximo passo é rodar o relógio virtual com CLR e mais rodadas e conferir qual formulário o applet empilha.
+
+## 80. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

@@ -234,7 +234,7 @@ struct Harness {
     struct Ev { u32 cls, evt, wp, dwp; };
     std::vector<Ev> events;
 
-    struct Timer { u32 ms, pfn, puser; };
+    struct Timer { u32 ms, pfn, puser; u32 due = 0; };
     std::vector<Timer> timers;
 
     struct Draw {
@@ -1047,7 +1047,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (pc == H_GETAPPINSTANCE)    { finish(APPCTX_OBJ); return; }
     if (pc == H_GET_ACTIVE_ISHELL) { finish(ISHELL_OBJ); return; }
     if (pc == H_GETUPTIMEMS_1 || pc == H_GETUPTIMEMS_2) {
-        h->uptime += 4u;
+        if (!std::getenv("ZWHEEL_LLE_VCLOCK")) h->uptime += 4u;
         finish(h->uptime);
         return;
     }
@@ -1635,11 +1635,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     u32 cbw[2] = {0, 0};
                     uc_mem_read(uc, r2 + 0x10u, cbw, 8);
                     if (g_verbose) std::printf("    [SetTimerEx] ms=%u cb=0x%08x pfn=0x%08x user=0x%08x\n", r1, r2, cbw[0], cbw[1]);
-                    if (cbw[0]) h->timers.push_back({r1, cbw[0], cbw[1]});
+                    if (cbw[0]) h->timers.push_back({r1, cbw[0], cbw[1], h->uptime + r1});
                     out = 0;
                     break;
                 }
-                h->timers.push_back({r1, r2, r3});
+                h->timers.push_back({r1, r2, r3, h->uptime + r1});
                 out = 0;
                 break;
             }
@@ -3000,12 +3000,32 @@ int main() {
         // entre dois eventos de input.
         size_t fired = 0;
         auto pump = [&]() {
+            if (std::getenv("ZWHEEL_LLE_VCLOCK")) {
+                // Relogio virtual: o timer mais proximo dispara no seu instante (disparo unico, como o ISHELL_SetTimer);
+                // callbacks que se rearmam voltam com novo prazo. Horizonte por rodada: ZWHEEL_LLE_VCLOCK=ms (padrao 1000).
+                const u32 horizon = h.uptime + std::max(1, std::atoi(std::getenv("ZWHEEL_LLE_VCLOCK")));
+                while (fired < 400 && !h.timers.empty()) {
+                    auto it = std::min_element(h.timers.begin(), h.timers.end(), [](const Harness::Timer& a, const Harness::Timer& b) { return a.due < b.due; });
+                    if (it->due > horizon) break;
+                    const Harness::Timer t = *it;
+                    h.timers.erase(it);
+                    if (t.due > h.uptime) h.uptime = t.due;
+                    if (t.pfn) { call_guest(&h, t.pfn, t.puser, 0, 0, 0); ++fired; }
+                }
+                if (h.uptime < horizon) h.uptime = horizon;
+                return;
+            }
             for (int round = 0; round < 2 && fired < 400; ++round) {
                 const std::vector<Harness::Timer> snapshot = h.timers;  // callbacks cancelam
                 if (snapshot.empty()) break;
                 for (const auto& t : snapshot) {
                     if (fired >= 400) break;
                     if (!t.pfn) continue;
+                    if (std::getenv("ZWHEEL_LLE_ONESHOT_TIMERS")) {   // ISHELL_SetTimer e de disparo unico: sai da lista ao disparar
+                        const auto it = std::find_if(h.timers.begin(), h.timers.end(), [&](const Harness::Timer& x) { return x.pfn == t.pfn && x.puser == t.puser; });
+                        if (it == h.timers.end()) continue;   // cancelado por um callback anterior da mesma rodada
+                        h.timers.erase(it);
+                    }
                     call_guest(&h, t.pfn, t.puser, 0, 0, 0);
                     ++fired;
                 }
@@ -3132,6 +3152,27 @@ int main() {
                     const u32 rc = call_guest(&h, he, root_o, 0x100u, k, 0);
                     pump();
                     std::printf("    [key-root] AVK 0x%04x rc=%u draws+%d fb %s\n", k, rc, h.draws - before, fbhash() == h0 ? "igual" : "MUDOU");
+                }
+            }
+            if (const char* cr = std::getenv("ZWHEEL_LLE_CLR_RUN")) {
+                // ZWHEEL_LLE_CLR_RUN=N: manda CLR (EVT_KEY 0xE030) e roda N rodadas de timers, mostrando
+                // draws, timers pendentes e se o framebuffer muda (o applet deveria sair da tela do Z-Pad).
+                const int nr = std::max(1, std::atoi(cr));
+                auto fbr = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                uint64_t last = fbr();
+                const u32 rcc = call_guest(&h, h.app_hevt, h.p_applet, 0x100u, 0xE030u, 0);
+                u32 b610 = 0;
+                uc_mem_read(uc, h.p_applet + 0x3610u, &b610, 4);
+                std::printf("    [clr-run] CLR rc=%u app+0x3610=0x%08x timers=%zu\n", rcc, b610, h.timers.size());
+                for (int r = 0; r < nr; ++r) {
+                    fired = 0;
+                    const int before = h.draws;
+                    pump();
+                    uc_mem_read(uc, h.p_applet + 0x3610u, &b610, 4);
+                    const uint64_t now = fbr();
+                    if (now != last || h.draws != before || r < 3)
+                        std::printf("    [clr-run] rodada %d: draws+%d timers=%zu app+0x3610=0x%08x fb %s\n", r, h.draws - before, h.timers.size(), b610, now == last ? "igual" : "MUDOU");
+                    last = now;
                 }
             }
             if (const char* kf = std::getenv("ZWHEEL_LLE_KEY_FN")) {
