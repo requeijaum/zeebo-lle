@@ -969,7 +969,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Também na rajada de criação o diálogo recebe `0x801` com `wp=0x507B`, `0x5064` e `0x5065` (lidos com `HITPC_ALL`, que agora imprime `r2`): são os comandos dos botões do diálogo, na ordem em que o firmware os registra.
 - `ZWHEEL_LLE_HITPC` imprime também `r2`.
 
-## 126. Próximos passos naturais
+## 126. `0x1133EB14` não é um tratador de teclas
+
+- Lido em Thumb: `0x1133EB14` compara o segundo argumento com `0x800`, `0x700`, `0x701`, `0x702` e constantes de propriedade (a de `[pc+0x3D8]`), lê argumentos extras da pilha (`[sp+0x34]`) e mexe em bits de estado do widget (`[this+0x3C]` bit 3, `[this+0x20+0x1C]`). É um tratador de **propriedades** do widget (`SetProperty`/`GetProperty`), não de `EVT_KEY`: por isso `AVK 0xE035` dá `rc=0` nele e a seção 125 não mostra que o botão "não ativa".
+- Efeito sobre o que foi escrito: o nome `widget-he` usado nas seções 92 e 120 para `0x1133EB14` e o resultado "teclas em widgets dão `rc=0`" ficam sem valor como prova sobre o tratamento de teclas do botão. O `HandleEvent` real do botão (o que recebe `EVT_KEY`) continua não identificado.
+- Para achá-lo sem adivinhar: com o botão focado no harness, seguir o caminho de uma tecla já tratada (o `CLR` `0xE030` do diálogo chega a `0x10426558`, seção 119) e olhar quem o `RootForm` chama a seguir, em vez de varrer `vtbl[3]`.
+
+## 127. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
