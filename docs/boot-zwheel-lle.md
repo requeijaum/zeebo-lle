@@ -823,7 +823,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Medido: nenhum de `0x10CA9C90`, `0x108D2F58`, `0x10C91D08`, `0x10CA9FB0`, `0x10CA9E00` executa no boot do harness (`ZWHEEL_LLE_HITPC`), e `0x10CA9C90` não tem `bl` nem ponteiro direto em `APPS.bin`: é chamada por um mecanismo indireto (sinal/callback registrado pelo módulo OEM) que ainda não localizei.
 - Próximo passo: achar quem registra `0x10CA9C90` (procurar o endereço relativo em literais `pc` e a criação do sinal do módulo OEM) e o que a faz disparar; é o mesmo ponto em que o `ICM` ctor (seção 88) falha, então a cadeia OEM inteira provavelmente só liga depois que o `ICM` existir.
 
-## 106. Próximos passos naturais
+## 106. Resultado negativo: ninguém aponta para `0x10CA9C90` por métodos estáticos simples
+
+- Procurei referências a `0x10CA9C90` em `APPS.bin` por: `bl`/`b` ARM, palavra absoluta (com e sem bit Thumb), `add rX, pc, #imm`/`sub rX, pc, #imm` e o par `ldr rX, [pc, #imm]` + `add rY, pc, rX` (deslocamento relativo) na faixa do módulo OEM e no arquivo todo. Nenhum achado.
+- Hipóteses que explicam o vazio, nenhuma verificada: (a) o ponteiro está numa tabela de funções construída em tempo de execução ou com formato relocável do módulo OEM (deslocamento contra a base do módulo, não contra o `pc`); (b) o início real da função é anterior a `0x10CA9C90` e o chamador usa outra entrada; (c) o chamador está em código Thumb (as varreduras foram ARM).
+- Próximo passo mais barato: em vez de achar o chamador no estático, rodar o harness com `ZWHEEL_LLE_HITPC` em vários prólogos do módulo OEM (`0x10CA9C00..0x10CAA000`) para ver se alguma função do mesmo arquivo executa e de onde vem (o `lr` do `hitpc` dá o chamador); se nenhuma executa, o monitor depende de algo que o `ICM` (seção 88) ainda não liberou.
+
+## 107. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
