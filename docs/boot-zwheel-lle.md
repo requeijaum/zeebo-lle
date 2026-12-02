@@ -908,7 +908,12 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Ou seja, o diálogo nascido do caminho real se comporta igual ao fabricado nas seções 92 a 94: só CLR (`0xE030`) e a notificação de comando `0x801/0x5064` (seção 94) são tratadas. "Ponteiro inalterado" não prova que o diálogo continua aberto (não sei se o applet zera `[+0x33EC]` ao fechar), então não conclui "não fecha": só que nenhuma dessas teclas muda o estado visível pelo ponteiro.
 - Fica registrado o que **não** foi feito: entregar o `1` como o sistema o entregaria (tecla do teclado, pelo RootForm com o diálogo no topo do foco) e conferir o quadro. A seção 94 mostrou que o diálogo é formulário comum e não modal, então a tecla segue a cadeia de foco normal; replicar isso exige a cadeia de foco do RootForm do harness, que a bancada não reproduz.
 
-## 118. Próximos passos naturais
+## 118. O diálogo do `0x7B03` real não se fecha sozinho no relógio virtual medido
+
+- Cadeia da seção 114 com `VCLOCK_MAX=60000` e `HITPC=0x160419C4,0x16041A6C`: o disparo do monitor desenha (`draws+94`), o tratador do diálogo `0x16041A6C` recebe um único evento (`0x800`, `lr=0x1042905D`) e o destrutor `0x160419C4` **não** executa até o fim da execução (895 temporizadores vencidos). O `tectoy` não tem fechamento por tempo nesse intervalo.
+- Junto com a seção 117 (só CLR tratada), sobram duas explicações para o "pressione 1": a tecla do sistema não passa pelo caminho que a bancada reproduz, ou o fechamento depende de um evento de comando que o sistema gera ao detectar o botão (`0x801/0x5064`, seção 94, que dá `rc=1` mas também não fecha). Não distingui as duas. O gate padrão não é afetado (as variáveis só valem quando definidas; esta corrida longa tem totais próprios, `FAIL` esperado por não ser o cenário do gate).
+
+## 119. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
