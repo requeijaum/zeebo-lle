@@ -3321,6 +3321,17 @@ int main() {
                         std::printf("    [dialog-act] EVT_KEY 0x%04x rc=0x%08x draws+%d\n", k, r2, h.draws - b2);
                     }
                 }
+                if (const char* pk = std::getenv("ZWHEEL_LLE_PEEK")) {   // ZWHEEL_LLE_PEEK=0xA,0xB: 4 palavras de cada endereco do guest
+                    for (const char* q = pk; *q;) {
+                        char* e = nullptr;
+                        const u32 a = static_cast<u32>(std::strtoul(q, &e, 0));
+                        if (e == q) break;
+                        u32 w4[4] = {0};
+                        const bool ok = uc_mem_read(uc, a, w4, sizeof(w4)) == UC_ERR_OK;
+                        std::printf("    [peek] 0x%08x: %s %08x %08x %08x %08x\n", a, ok ? "ok" : "NAO-MAPEADO", w4[0], w4[1], w4[2], w4[3]);
+                        q = (*e == ',') ? e + 1 : e;
+                    }
+                }
                 if (std::getenv("ZWHEEL_LLE_HID_EVENT") && g_hid_cb) {   // dispara o sinal do HID: callback(ctx)
                     u32 hid = 0, hvt = 0, s4 = 0, s5 = 0;
                     uc_mem_read(uc, g_hid_ctx + 4u, &hid, 4);

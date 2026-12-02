@@ -841,7 +841,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O ponteiro de tabela vem de um literal (`0x112030AC`) que cai em **código** do arquivo (`0x1A000004`, `0xE5D40016`, ...), não em ponteiros: ou é endereço de ligação, com o módulo carregado em outra base, ou o literal é relativo. Isso mostra que o módulo OEM nesse trecho tem endereços que não coincidem com o mapeamento linear `offset + 0x10000000` que o harness usa para o resto (a convenção do `ICM` ctor `0x10CA68D1` e das rotinas em `0x10CA9xxx` pode precisar da mesma correção).
 - Consequência prática: antes de seguir o monitor de dispositivos é preciso saber a regra de realocação desse módulo (base de carga e tabela de relocação). Sem isso, qualquer ponteiro de função seguido por mim (`0x10CA9C90` incluído) pode apontar para o lugar errado.
 
-## 109. Próximos passos naturais
+## 109. Correção: a conversão de endereço do `APPS.bin` usada nas seções 104 a 108 estava errada
+
+- `APPS.bin` é um ELF; o segmento principal (`PT_LOAD` com `VA 0x1013A000`, deslocamento de arquivo `0x76000`, tamanho `0x12D2000`) dá **`VA = deslocamento_no_arquivo + 0x100C4000`**, e não `+ 0x10000000`. Confirmado em tempo de execução (`ZWHEEL_LLE_PEEK=0x10CA68D0` mostra `F8B5 0546 0E46 1746`, os bytes do `ICM` ctor, que no arquivo estão em `0xBE28D0`); a "função" que eu lia em `0x10CA4200` era outro código, por isso o literal `0x112030AC` caía em instruções.
+- Efeito: os VAs de código do `APPS.bin` obtidos de deslocamentos de arquivo nas seções 105 a 108 estão deslocados em `0xC4000`. O monitor de dispositivos que chamei de `0x10CA9C90` é **`0x10D6DC90`**; os literais `0x7B03`/`0x7B04` do monitor estão em `0x10D6E0D4`/`0x10D6E0B0`; `0x108D2F58` é **`0x10996F58`** (obtém o `IHID`) e `0x10C91D08` é **`0x10D55D08`**; os literais `0xA0B88`/`0xA0B74` ficam em `0x10164B88`/`0x10164B74`. As conclusões lógicas (o monitor compara listas e envia `0x7B03`/`0x7B04`) não dependem do VA e continuam valendo; só a cobertura por `HITPC` das seções 107 e 108 foi medida nos endereços errados.
+- Com a conversão certa, o monitor `0x10D6DC90` **é registrado** por `0x107ADE54`, que repete o padrão do `tectoy` da seção 99: cria a classe de registro (`0x105D3D78`), cria o sinal com `0x103F0E7C(registro, 0x10D6DC90, ctx, 0, &ctx+0xC)` (o callback é o monitor), obtém o `IHID` por `0x10996F58(ctx[0])` e chama o **slot 6** do `IHID` com o identificador do sinal; depois enumera por `0x10D55D08`. O chamador de `0x107ADE54` é um `bl` em `0x10996F50`.
+- Medido: `0x107ADE54` **não** executa no boot do harness, nem o monitor. O registro do monitor repete o contrato do `IHID` que o harness já serve (slots 6, 3, 4 e 5), então um teste possível é chamar `0x107ADE54` à mão com um `ctx` válido e depois disparar o sinal.
+- Novo: `ZWHEEL_LLE_PEEK=0xA,0xB` (com `ZWHEEL_LLE_DIALOG=1` e eventos extras) imprime 4 palavras de cada endereço do guest depois dos eventos, para conferir o mapeamento.
+
+## 110. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
