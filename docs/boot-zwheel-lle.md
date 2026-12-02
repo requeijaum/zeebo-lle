@@ -817,6 +817,9 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 
 ## 105. Quem envia `0x7B03`/`0x7B04`: o monitor de dispositivos do módulo OEM (`0x10CA9C90`)
 
+> **Correção (seção 109):** os endereços `0x10CA..`/`0x10C9..`/`0x108D..` desta seção foram obtidos com a conversão errada de VA (`+0x10000000`). O valor certo é `deslocamento_no_arquivo + 0x100C4000`; o monitor é `0x10D6DC90`. A conclusão lógica vale, a medição por endereço não.
+
+
 - Varredura do `1.1.2_APPS.bin` por `0x7B03` e `0x7B04` (palavra de 32 bits): `0x7B03` em `0xA0B88` e `0xCAA0D4`; `0x7B04` em `0xA0B74` e `0xCAA0B0` (endereço guest = offset + `0x10000000`). Os literais de `0xCAA0xx` são referenciados por código ARM em `0x10CA9FB0` (`0x7B03`) e `0x10CA9E00`/`0x10CA9EC0` (`0x7B04`); os de `0xA0Bxx` ficam em código Thumb que não analisei.
 - O contexto de `0x10CA9FB0` (função `0x10CA9C90(ctx)`, ARM): consulta `obj = 0x108D2F58(ctx[0])`; chama `obj->vtbl[5](obj, &a, &b, &c)` (o mesmo "próximo evento" que o `tectoy` usa no `IHID`, seção 100); enumera os dispositivos com `0x10C91D08(ctx[0], &lista, &contagem)` (uma lista de ids e uma contagem); compara a lista atual com a anterior (`[ctx+8]`) e, para cada dispositivo **novo**, faz `shell->vtbl[21](shell, 3, id_da_app, 0x7B03, 0, item)` (a mesma chamada `vtbl+0x54` do `PostEvent`/`SendEvent`, seção 104), e para cada dispositivo **removido** o mesmo com `0x7B04`. Isso casa com "conectado"/"desconectado" da seção 91.
 - Hipótese forte, ainda não medida: `0x7B03` é o aviso "controle novo na lista" do monitor OEM, e o `tectoy` só o recebe.
@@ -825,17 +828,26 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 
 ## 106. Resultado negativo: ninguém aponta para `0x10CA9C90` por métodos estáticos simples
 
+> **Correção (seção 109):** os endereços `0x10CA..`/`0x10C9..`/`0x108D..` desta seção foram obtidos com a conversão errada de VA (`+0x10000000`). O valor certo é `deslocamento_no_arquivo + 0x100C4000`; o monitor é `0x10D6DC90`. A conclusão lógica vale, a medição por endereço não.
+
+
 - Procurei referências a `0x10CA9C90` em `APPS.bin` por: `bl`/`b` ARM, palavra absoluta (com e sem bit Thumb), `add rX, pc, #imm`/`sub rX, pc, #imm` e o par `ldr rX, [pc, #imm]` + `add rY, pc, rX` (deslocamento relativo) na faixa do módulo OEM e no arquivo todo. Nenhum achado.
 - Hipóteses que explicam o vazio, nenhuma verificada: (a) o ponteiro está numa tabela de funções construída em tempo de execução ou com formato relocável do módulo OEM (deslocamento contra a base do módulo, não contra o `pc`); (b) o início real da função é anterior a `0x10CA9C90` e o chamador usa outra entrada; (c) o chamador está em código Thumb (as varreduras foram ARM).
 - Próximo passo mais barato: em vez de achar o chamador no estático, rodar o harness com `ZWHEEL_LLE_HITPC` em vários prólogos do módulo OEM (`0x10CA9C00..0x10CAA000`) para ver se alguma função do mesmo arquivo executa e de onde vem (o `lr` do `hitpc` dá o chamador); se nenhuma executa, o monitor depende de algo que o `ICM` (seção 88) ainda não liberou.
 
 ## 107. Medido: nada do trecho OEM de `0x10C90000..0x10CAB000` executa no boot
 
+> **Correção (seção 109):** os endereços `0x10CA..`/`0x10C9..`/`0x108D..` desta seção foram obtidos com a conversão errada de VA (`+0x10000000`). O valor certo é `deslocamento_no_arquivo + 0x100C4000`; o monitor é `0x10D6DC90`. A conclusão lógica vale, a medição por endereço não.
+
+
 - `ZWHEEL_LLE_HITPC` nos 50 prólogos ARM (`push {..., lr}`) desse trecho: **nenhum** executa no boot do harness. O trecho é majoritariamente Thumb (o `ICM` ctor `0x10CA68D1` é Thumb e só roda depois de um `0x7B03` injetado), então a contagem de prólogos ARM é baixa e este teste cobre só o lado ARM.
 - Leitura: o monitor de dispositivos (`0x10CA9C90`) e a cadeia que envia `0x7B03`/`0x7B04` pertencem ao serviço OEM do firmware, que o harness não inicializa: ele só carrega o `tectoy` e atende as interfaces pelas quais o `tectoy` chama. Para ver esses eventos nascerem sem injeção, o harness teria de executar a inicialização do serviço OEM (o `ICM` e quem o registra), que é um projeto à parte (LLE do OEM), não uma peça que falte no boot da Z-Wheel.
 - Fecha o ramo "de onde vem o `0x7B03`": origem identificada no código (monitor OEM comparando listas de dispositivos), gatilho no harness por injeção (`EXTRA_EVENTS`), e o lado do `tectoy` (abrir o dispositivo, ler relatório, classificar `vid`/`pid`) já exercitado com o `IHID` (seções 101 a 103).
 
 ## 108. Cobertura Thumb do trecho OEM: uma única função executa no boot
+
+> **Correção (seção 109):** os endereços `0x10CA..`/`0x10C9..`/`0x108D..` desta seção foram obtidos com a conversão errada de VA (`+0x10000000`). O valor certo é `deslocamento_no_arquivo + 0x100C4000`; o monitor é `0x10D6DC90`. A conclusão lógica vale, a medição por endereço não.
+
 
 - `ZWHEEL_LLE_HITPC` em todos os 206 prólogos Thumb (`push {..., lr}`) de `0x10CA0000..0x10CAC000`: só `0x10CA4200` executa (`r0=0x10`, `lr=0x10CA68C7`). É o construtor-base de um objeto OEM (`blx 0x10C807C4`; grava um ponteiro de tabela em `[obj]` e o argumento em `[obj+0xC]`), chamado por uma função logo antes do `ICM` ctor (`0x10CA68D0`).
 - O ponteiro de tabela vem de um literal (`0x112030AC`) que cai em **código** do arquivo (`0x1A000004`, `0xE5D40016`, ...), não em ponteiros: ou é endereço de ligação, com o módulo carregado em outra base, ou o literal é relativo. Isso mostra que o módulo OEM nesse trecho tem endereços que não coincidem com o mapeamento linear `offset + 0x10000000` que o harness usa para o resto (a convenção do `ICM` ctor `0x10CA68D1` e das rotinas em `0x10CA9xxx` pode precisar da mesma correção).
