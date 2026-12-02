@@ -939,7 +939,12 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Resultado: com a lista indo de `[1]` para `[2]` o monitor envia **`0x7B04`** (`[shell-slot21] r3=0x00007B04 lr=0x10D6DED4`, o ramo "sumiu" da seção 109) e o diálogo antigo é destruído (`0x160419C4`, `lr=0x10426B03`); `[pApplet+0x33EC]` passa de `0x301B6F08` para `0x303092B0`, ou seja, o applet monta o diálogo de desconexão (`0x5ED`, "Please reconnect Z-Pad.") no lugar do de conexão. Nessa corrida **não** apareceu um segundo `0x7B03` para o id 2 novo: o monitor trata a remoção e para (não verifiquei se isso vale sempre ou só neste layout de listas).
 - Fecha a pergunta da seção 121: o `0x7B04` sai do monitor pelo caminho real, com o contrato do `IHID` já servido, e o diálogo muda de acordo com o estado do controle.
 
-## 123. Próximos passos naturais
+## 123. Confirmado: o diálogo novo é o `0x5ED`
+
+- `ZWHEEL_LLE_HITPC_ALL=1` faz o `HITPC` avisar em **todas** as execuções do PC, não só na primeira. Com `HITPC=0x1607395C` (abre o formulário de mensagem; `r1` = id da string) na cadeia `OEM_POLL2=1 OEM_POLL2_IDS=2`: primeiro `r1=0x05EE` ("Z-Pad connected, press '1' button to continue."), depois `r1=0x05ED` ("Please reconnect Z-Pad.").
+- Ou seja, o ciclo completo roda pelo caminho real do firmware: lista `[]`→`[1]` gera `0x7B03` e a mensagem `0x5EE`; lista `[1]`→`[2]` gera `0x7B04`, destrói o diálogo e abre a mensagem `0x5ED`. A substituição do diálogo (e não um `1` do usuário) é o que o fecha na bancada.
+
+## 124. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

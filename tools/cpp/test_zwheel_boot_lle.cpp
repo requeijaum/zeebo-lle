@@ -1001,7 +1001,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 }
             }
         }
-        if (!want.empty() && want.count(pc) && hit.insert(pc).second)
+        if (!want.empty() && want.count(pc) && (hit.insert(pc).second || std::getenv("ZWHEEL_LLE_HITPC_ALL")))
             std::printf("    [hitpc] 0x%08x r0=0x%08x r1=0x%08x lr=0x%08x\n", pc, r0, r1, lr);
     }
     if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_ICM") && (pc == 0x11139C18u || pc == 0x11139C22u)) {
