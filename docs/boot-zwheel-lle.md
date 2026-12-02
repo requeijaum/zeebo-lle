@@ -712,7 +712,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_VCLOCK_MAX=ms` (novo) limita o tempo virtual total do relógio virtual. Não encurtou o cenário (2 min 15 s): o tempo vai para os 706 `SendEvent 0x7B0A` e para os 899 timers, que vêm do laço do próprio applet, e não de `pump` do relógio virtual.
 - `ZWHEEL_LLE_TRACE_UAF=1` (com `FREE_HEAP=1`) vigia escrita em bloco já liberado e `FREE` duplo: no boot padrão **não** encontrou nenhum, então a mudança de totais com `FREE_HEAP` (seção 89) não vem de uso após liberar escrita; resta leitura após liberar ou dependência do endereço.
 
-## 91. Próximos passos naturais
+## 91. `0x5ED` e `0x5EE` são mensagens do controle: `0x7B04` = desconectado, `0x7B03` = conectado
+
+- Lendo `tectoy.brf`, `tectoy_pt.brf`, `_es` e `_esmx` com o formato da seção 30 (tipo 1, UTF-16LE): o id `0x5ED` (1517) é **"Please reconnect Z-Pad."** (pt: "Por favor, reconecte o controle."), o `0x5EE` (1518) é **"Z-Pad connected, press '1' button to continue."** (pt: "Controle conectado. Pressione 1 para continuar.") e o vizinho `0x5EC` (1516) é "There are no games in your library. Would you like to Shop for some now?".
+- Portanto, o `switch` do applet (seção 82) significa: **`0x7B04` = controle desconectado** (mostra a mensagem `0x5ED`) e **`0x7B03` = controle conectado** (mostra `0x5EE` e espera o botão `1`, a tecla de confirmar, provavelmente `AVK 0xE064`). Isso confirma a suspeita de que são eventos de sistema ligados ao HID (o `IHID` da seção 73) e não comandos de menu. A tela vista no `Update` 54 é a moldura dessa mensagem; o texto não aparece nela porque a pintura usa o formulário do Z-Pad com o texto vindo de outro recurso.
+- O "formulário `0x5EE`" das seções 82 e 83 é, então, uma tela de mensagem montada por `0x1607395C(applet, id)`, não a página de instruções; as seções 81 a 83 chamavam-na de "mesma página do Z-Pad" por causa da arte de fundo compartilhada.
+- Falta: confirmar com `0xE064` depois de `0x7B03` o que o botão `1` faz (provavelmente fecha a mensagem e volta ao menu).
+
+## 92. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
