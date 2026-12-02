@@ -725,7 +725,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O formulário novo (`0x30041038`, o que recebeu `SetExtent` 640x480 depois de `0x7B03`) também devolve `rc=0` e `draws+0` para as mesmas teclas por `ZWHEEL_LLE_KEY_WIDGET=0x30041038`.
 - Conclusão provisória: nenhum ponto de entrada de tecla alcançável pelo harness fecha a mensagem. Como o aparelho entrega a tecla ao tratador **registrado** pelo código da mensagem (a lista de tratadores da seção 77, `fn(ctx, EVT_KEY, AVK, 0)`), o próximo passo é capturar o registro desse tratador depois de `0x7B03` com `ZWHEEL_LLE_TRACE_REG=1` e chamá-lo diretamente com `ZWHEEL_LLE_KEY_FN`, em vez de procurar o ponto de entrada por tentativa.
 
-## 93. Próximos passos naturais
+## 93. Como a mensagem do controle é fechada: notificação `0x1000` de um botão, não tecla no applet
+
+- `0x1607395C(applet, id)` (seção 82) chama o construtor genérico de diálogo `0x16041B5C`, que carrega **duas** strings (`0x16079518`: título e corpo, o id e um segundo id) e monta o formulário em `0x16041C40`; depois o applet adiciona o formulário ao RootForm. Não há registro de tratador de tecla nessas rotinas.
+- O objeto do diálogo guarda um callback de confirmação em `+0x1C` (contexto em `+0x00`) e um opcional em `+0x14`. A função `0x1604194C` é o ouvinte de **notificações de widget**: só reage quando `[pEvento] == 0x1000` e então chama `+0x14(obj+4)` e `+0x1C(ctx, pEvento)`. É a mesma forma `fn(this, pEvento)` com `0x1000` do ouvinte `0x16067308` da seção 78.
+- Logo, o botão `1` ("Pressione 1 para continuar") fecha a mensagem quando um **widget de botão focado** recebe a tecla e emite a notificação `0x1000`; o applet nunca vê a tecla, o que explica `rc=0` em applet, RootForm e formulário novo (seção 92).
+- Teste: `ZWHEEL_LLE_KEY_WIDGET=auto` depois de `0x7B03` (todos os widgets vistos em `[widget-he]`, incluindo os do diálogo; teclas `0xE031..0xE035` e `0xE064`) continua dando `rc=0` e `draws+0` em todos. O botão ainda não está entre os objetos testados, ou só reage a um evento de foco anterior (`0x711`/`0x713`, seção 76).
+- Falta: achar o widget de botão do diálogo (a classe pedida a `CreateInstance` por `0x16041C40`) e entregar-lhe primeiro o evento de foco e depois `EVT_KEY`.
+
+## 94. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
