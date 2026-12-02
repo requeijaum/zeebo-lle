@@ -885,7 +885,18 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Variáveis novas: `ZWHEEL_LLE_OEM_FIXLDR`, `ZWHEEL_LLE_HID_DEVICES_INIT`, `ZWHEEL_LLE_HID_DEVICES`. O gate padrão (sem elas) não muda: `PASS draws=1574 timers=197 textos=24 eventos=57`.
 - Corrige a seção 113: a hipótese "relocação de literais" estava errada; faltava só emular a leitura desalinhada que o hardware real trata como leitura do prefixo.
 
-## 115. Próximos passos naturais
+## 115. O analógico do Z-Pad vira `AVK` setas dentro do `tectoy` (medido)
+
+- Novas variáveis (só com `ZWHEEL_LLE_HID_EVENT`): `ZWHEEL_LLE_HID_REPORT`, `ZWHEEL_LLE_HID_DESC11` e `ZWHEEL_LLE_HID_DESC12` (`"w0,w1,w2,..."`, até 25 palavras) preenchem os buffers que o dispositivo devolve nos slots 10 (relatório), 11 e 12 (descritores). `ZWHEEL_LLE_HITPC` agora imprime também `r1`.
+- Layout deduzido de `0x16034760` e confirmado pela medição: descritor do slot 11 = `[1]` mínimo de X e `[2]` mínimo de Y; descritor do slot 12 = `[1]` máximo de X e `[2]` máximo de Y; relatório = `[1]` X e `[2]` Y. Com `DESC11="0,0,0"`, `DESC12="0,255,255"` e o dispositivo aberto (`HID_EVENT=0`), o sinal do dispositivo (`0x16034C30`) entrega ao applet (`0x1606DDBC(applet, tecla)`):
+  - `REPORT="0,0,128"` (X no mínimo) → **`0xE033`** (esquerda);
+  - `REPORT="0,255,128"` (X no máximo) → **`0xE034`** (direita);
+  - `REPORT="0,128,0"` (Y no mínimo) → **`0xE031`** (cima);
+  - `REPORT="0,128,255"` (Y no máximo) → **`0xE032`** (baixo).
+  Os chamadores `0x16034888` (horizontal) e `0x16034908` (vertical) de `0x16034964` confirmam o eixo; os códigos internos `0x10..0x13` da seção 103 são traduzidos por `0x16034914` para essas teclas.
+- Resultado: a entrada do controle chega ao applet **pelo caminho real do `tectoy`**, sem chamar o `HandleEvent` à mão; o harness só precisa servir o `IHID` e o dispositivo (seções 101 a 102 e 114). Os botões digitais (por exemplo o "1" do diálogo) usam outro campo do relatório, ainda não decodificado.
+
+## 116. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

@@ -1001,7 +1001,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             }
         }
         if (!want.empty() && want.count(pc) && hit.insert(pc).second)
-            std::printf("    [hitpc] 0x%08x r0=0x%08x lr=0x%08x\n", pc, r0, lr);
+            std::printf("    [hitpc] 0x%08x r0=0x%08x r1=0x%08x lr=0x%08x\n", pc, r0, r1, lr);
     }
     if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_ICM") && (pc == 0x11139C18u || pc == 0x11139C22u)) {
         // 0x11139C10: obj = thunk(); rc = obj->vtbl[5](obj, 0x101E7EC9, &out); a leitura de [out+0x10] depende de rc/out.
@@ -2218,6 +2218,24 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             // Dispositivo HID aberto (IHID slot 3): slots 0/1 de refcount e SUCCESS nos demais; so rastreia.
             if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_HID"))
                 std::printf("    [IDEV] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
+            if ((slot == 10 || slot == 11 || slot == 12) && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
+                // slot 10 = ReadReport(dev, buf), slot 11/12 = descritores (buf 0x64 bytes cada). Palavras por ambiente:
+                // ZWHEEL_LLE_HID_REPORT / HID_DESC11 / HID_DESC12 = "w0,w1,w2,..." (decimal ou 0x). Nao definidos = zeros.
+                const char* e = slot == 10 ? std::getenv("ZWHEEL_LLE_HID_REPORT")
+                                           : (slot == 11 ? std::getenv("ZWHEEL_LLE_HID_DESC11") : std::getenv("ZWHEEL_LLE_HID_DESC12"));
+                if (e && r1) {
+                    u32 k = 0;
+                    for (const char* q = e; *q && k < 25;) {
+                        char* en = nullptr;
+                        const u32 v = static_cast<u32>(std::strtoul(q, &en, 0));
+                        if (en == q) break;
+                        uc_mem_write(uc, r1 + 4u * k++, &v, 4);
+                        q = (*en == ',') ? en + 1 : en;
+                    }
+                }
+                out = 0;
+                break;
+            }
             out = (slot <= 1) ? 1 : 0;
             break;
         }
