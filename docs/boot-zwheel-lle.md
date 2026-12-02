@@ -763,7 +763,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Portanto o diálogo "controle conectado/desconectado" é, por desenho, um formulário comum no topo do RootForm. O bit 0 de `+0xD8` (modal) **não** deve ficar ligado e o fato de o tratador `0x16041A6C` devolver `0` em `EVT_KEY` é normal: ele repassa a tecla ao tratador seguinte (`[ctx+0x14]`) e quem fecha a mensagem é o widget filho que trata o botão `1`.
 - Isso fecha as seções 94 a 96: não existe "ativador" faltando; a pergunta que sobra é só o roteamento de foco e tecla dentro do formulário comum (seção 76: foco `0x711`/`0x713`, tecla ao widget focado).
 
-## 98. Próximos passos naturais
+## 98. O widget do diálogo aceita tudo e mesmo assim nada fecha
+
+- `ZWHEEL_LLE_DIALOG=wdg` (novo): resolve o widget do diálogo (`[[dlg+0x38]+0x64]`: `0x300FD8D8`, vtable `0x300FD9CC`, `HandleEvent = 0x113412B5`, que é do módulo de widgets) e lhe entrega eventos. `0x700`, `0x711` (foco) e `EVT_KEY` com `0xE064`, `0xE020` e `0xE035` devolvem **`rc=1`** (tratado) e **`draws+0`**, framebuffer igual.
+- `ZWHEEL_LLE_HITPC` mostra o caminho: o `RootForm` (`lr=0x1042905D`/`0x10428FB9`) chama o tratador do diálogo `0x16041A6C` (a primeira vez com um evento do boot), o ramo `EVT_KEY` `0x16041B18` executa com `lr=0x10428FB9` e cai no repasse `0x16041B38`; o destrutor `0x160419C4` e o ouvinte `0x1604194C` **não** executam. Ou seja, a tecla chega ao tratador do diálogo pelo RootForm, o tratador a repassa e algum tratador seguinte a marca como tratada, mas ninguém emite a notificação `0x1000` que fecharia a mensagem.
+- Hipótese, ainda não testada: quem emite `0x1000` é um widget de botão com foco (a imagem/texto do "botão 1" do formulário) e o formulário só o cria quando o `0x7B03` vem do HID real, com o contexto do controle ligado (`IHID`, seção 73), que o harness serve como casca vazia.
+- Estado desta frente: a mensagem é montada, adicionada ao RootForm e recebe teclas até o tratador do diálogo; o fechamento depende do `IHID` real e não consegui reproduzi-lo sem inventar o contrato do `IHID`.
+
+## 99. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

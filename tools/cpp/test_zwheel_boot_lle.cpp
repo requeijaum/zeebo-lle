@@ -3268,6 +3268,23 @@ int main() {
                         std::printf("    [dialog-act] EVT_KEY 0x%04x rc=0x%08x draws+%d\n", k, r2, h.draws - b2);
                     }
                 }
+                if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'w') {   // widget do dialogo ([[dlg+0x38]+0x64], onde o tratador 0x16041A6C foi registrado)
+                    u32 holder = dw[14], wdg = 0, wvt = 0, whe = 0;
+                    if (holder) uc_mem_read(uc, holder + 0x64u, &wdg, 4);
+                    if (wdg) uc_mem_read(uc, wdg, &wvt, 4);
+                    if (wvt) uc_mem_read(uc, wvt + 12u, &whe, 4);
+                    std::printf("    [dialog-w] holder=0x%08x widget=0x%08x vtbl=0x%08x HandleEvent=0x%08x\n", holder, wdg, wvt, whe);
+                    auto fbw = [&]() { uint64_t x = 1469598103934665603ull; for (u16 v : h.fb) x = (x ^ v) * 1099511628211ull; return x; };
+                    struct Ev { u32 evt, wp; };
+                    for (Ev e : {Ev{0x700u, 1u}, Ev{0x711u, 1u}, Ev{0x100u, 0xE064u}, Ev{0x100u, 0xE020u}, Ev{0x100u, 0xE035u}}) {
+                        if (!whe) break;
+                        const uint64_t h0 = fbw();
+                        const int before = h.draws;
+                        const u32 rc = call_guest(&h, whe, wdg, e.evt, e.wp, 0);
+                        pump();
+                        std::printf("    [dialog-w] evt=0x%x wp=0x%x rc=0x%08x draws+%d fb %s\n", e.evt, e.wp, rc, h.draws - before, fbw() == h0 ? "igual" : "MUDOU");
+                    }
+                }
                 if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'c') {   // evento 0x801 (comando) com wp 0x5064 e dwp 0/1 ao tratador do dialogo
                     for (u32 dwp : {0u, 1u}) {
                         const int before = h.draws;
