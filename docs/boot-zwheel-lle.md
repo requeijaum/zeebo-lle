@@ -802,7 +802,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O que **não** apareceu: nem o caminho "conectado" (`0x16087528`) nem o "desconectado" (`0x16084A10`) chega a `0x1607395C`; o gate da variável (cenário com `VCLOCK_MAX=8000`) acaba em `draws=308 timers=29 eventos=38` nos dois casos, só porque o relógio virtual corta a execução. O gate padrão (sem `HID_EVENT`) continua `draws=1574 timers=197 textos=24 eventos=57`.
 - Lacuna: quem converte "dispositivo classificado" em `0x7B03` ainda não foi encontrado. Candidato: o segundo sinal (`0x16034C30`, `ctx 0x300D4960`); disparar esse callback à mão, com `IDEV` devolvendo dados de relatório, é o passo seguinte.
 
-## 103. Próximos passos naturais
+## 103. O segundo sinal (`0x16034C30`) lê o relatório do controle e traduz o analógico em teclas
+
+- `ZWHEEL_LLE_HID_EVENT=0|1` agora também dispara o sinal do dispositivo aberto (`hid-signal2`, `ctx 0x300D4960`): `0x16034C30(ctx)` chama `dispositivo->vtbl[10](dispositivo, ctx+0x28)` (**ReadReport**, devolve `0` se leu) e, se leu, desvia para `0x16034760([this+0x350], ctx)`.
+- `0x16034760` (lido por inteiro): compara os dois eixos analógicos do relatório (`ctx+0x90..` = limites min/máx vindos dos descritores lidos nos slots 11/12 do dispositivo, e `[pApplet+0x35D0]` como escala) com limiares de 25% e 75% e monta uma máscara de direção (`1`/`2`/`4`/`8`); a cada mudança de bit chama `0x16034A30` ou `0x16034964` com um código de tecla: **`0x12`/`0x13` (horizontal) e `0x10`/`0x11` (vertical)**. Ou seja, o analógico do Z-Pad vira setas, e os botões digitais seguem por outro caminho.
+- Medido: o sinal roda (`IDEV` slot 10, `rc=0`, `0x16034C30` executa), mas com relatório e descritores de zeros nada muda (`draws+0`, `0x1607395C` não executa), como esperado; o `0x7B03` ainda não vem daqui.
+- Lacuna: o formato do relatório e dos descritores (slots 11/12) não é conhecido pelos dumps. Para ver o `tectoy` gerar teclas basta o `IDEV` slot 10 gravar valores nos eixos e os slots 11/12 gravarem min/máx coerentes; não escrevo esses bytes sem saber o formato, então esta frente para aqui.
+
+## 104. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

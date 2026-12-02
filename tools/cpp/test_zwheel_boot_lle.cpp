@@ -138,7 +138,7 @@ static constexpr u32 IFONT_OBJ  = 0x2f002a00u, IFONT_VT  = 0x2f002b00u;
 static constexpr u32 IENV_OBJ   = 0x2f002c00u, IENV_VT   = 0x2f002d00u;
 static constexpr u32 IBMP_OBJ   = 0x2f002e00u, IBMP_VT   = 0x2f002f00u;
 static constexpr u32 IHEAP_OBJ  = 0x2f003100u, IHEAP_VT  = 0x2f003300u;
-static u32 g_hid_cb = 0, g_hid_ctx = 0, g_hid_pending = 0;   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
+static u32 g_hid_cb = 0, g_hid_ctx = 0, g_hid_pending = 0, g_hid_cb2 = 0, g_hid_ctx2 = 0;   // 2o sinal: por dispositivo   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
 static constexpr u32 ISCB_OBJ   = 0x2f003400u, ISCB_VT   = 0x2f003500u;
 static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
 static constexpr u32 IFILE_VT   = 0x2f003800u;
@@ -2354,7 +2354,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (slot == 3 && lr == 0x1602fc54u && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
                 // 0x1602FC30(this+8, callback, ctx, 0, &id): guarda o callback do HID (0x1601E968) e o contexto, sem
                 // gravar em cima do codigo (o stub generico grava ISIG_OBJ em r1/r2/r3).
-                if (!g_hid_cb) { g_hid_cb = r1; g_hid_ctx = r2; }
+                if (!g_hid_cb) { g_hid_cb = r1; g_hid_ctx = r2; } else if (!g_hid_cb2) { g_hid_cb2 = r1; g_hid_ctx2 = r2; }
                 std::printf("    [ISCB] sinal do HID: callback=0x%08x ctx=0x%08x\n", r1, r2);
                 out = 0;
                 break;
@@ -3332,6 +3332,12 @@ int main() {
                     const u32 rc = call_guest(&h, g_hid_cb, g_hid_ctx, 0, 0, 0);
                     pump();
                     std::printf("    [hid-signal] callback 0x%08x(ctx 0x%08x) rc=0x%08x draws+%d\n", g_hid_cb, g_hid_ctx, rc, h.draws - before);
+                    if (g_hid_cb2) {   // sinal do dispositivo aberto (0x16034C30): dispara com ZWHEEL_LLE_HID_SIG2=1
+                        const int b2 = h.draws;
+                        const u32 rc2 = call_guest(&h, g_hid_cb2, g_hid_ctx2, 0, 0, 0);
+                        pump();
+                        std::printf("    [hid-signal2] callback 0x%08x(ctx 0x%08x) rc=0x%08x draws+%d\n", g_hid_cb2, g_hid_ctx2, rc2, h.draws - b2);
+                    }
                 }
                 if (dlg && std::getenv("ZWHEEL_LLE_DIALOG")[0] == 'w') {   // widget do dialogo ([[dlg+0x38]+0x64], onde o tratador 0x16041A6C foi registrado)
                     u32 holder = dw[14], wdg = 0, wvt = 0, whe = 0;
