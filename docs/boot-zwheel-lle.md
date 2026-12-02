@@ -691,7 +691,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Logo, o widget do formulário novo foi **destruído** antes de o harness entregar o callback do display; a seção 86 acertou em descartar o cancelamento, mas errou ao dizer que o widget "ainda não recebeu o display": ele já o perdeu. O listener `0x302FCC3C` fica na fila do harness porque o destrutor cancela só os `AEECallback` próprios (campo `pfnCancel` em `+8` do callback, formato BREW 3.x `{pNext, pmc, pfnCancel, pCancelData, pfnNotify, pNotifyData}`), e o do display depende de o `IDisplay` real cancelar o listener quando o widget o solta.
 - Consequência prática: os `[FAULT]` pós-troca são entregas a widgets já mortos, benignas (o harness descarta o `-2`). A correção honesta é no `IDisplay` do harness: remover o listener de `resume_q` quando o widget soltar o display (o `Release` do `IDisplay` está em `[w+0x104]`, mas o harness só vê o `Release` do próprio objeto, compartilhado entre todos). Fica como pendência de baixa prioridade; não afeta o gate padrão.
 
-## 88. Próximos passos naturais
+## 88. O `rc=0xFFFFFFFE` do ICM depois de `0x7B03` (falha localizada, causa em aberto)
+
+- Registro completo (`ZWHEEL_LLE_VERBOSE=1`, `VCLOCK=5000`, `EXTRA_EVENTS=0x7b03:0`, gate `oem-ctor`): as três chamadas do construtor `0x10CA68D1` (com `ppObj` = `pApplet+0x28`, `0x30040000` e `0x2E0FD000`) falham do mesmo jeito, `UC_ERR_READ_UNMAPPED` em `pc=0x11139C28` lendo o endereço `0x10`; no boot sem evento as mesmas chamadas dão `rc=0` e `[icm-write] pApplet+28 = 0x304186C8`.
+- A função de `0x11139C10` (Thumb) faz: `obj = thunk 0x10F3D368()`; `rc = obj->vtbl[5](obj, 0x101E7EC9, &out)`; se `rc == 0`, devolve `[out + 0x10]`. Depois de `0x7B03`, `vtbl[5]` devolve `0` **sem escrever** `out` (`[sp]` fica `0`), e a leitura de `[0+0x10]` falha. No boot sem evento o mesmo caminho preenche `out`.
+- `0x10F3D368` é um thunk de importação (`ldr pc,[pc,#-4]`) e o `0x101E7EC9` em `r1` é um ponteiro de função Thumb, não um CLSID: o par `(vtbl[5], 0x101E7EC9)` parece um "obter instância por função de criação". O slot 5 do IShell do harness não aparece no histograma (`shell-slots: 0 1 2 4 11 17 19 21 36 41 42 44`), então o objeto devolvido pelo thunk não é o IShell. Falta: identificar o objeto que o thunk devolve (hook no retorno de `0x10F3D368` nas duas execuções e comparar `r0`/`vtbl`) e por que, depois da construção do formulário novo, o slot 5 devolve sucesso sem preencher a saída.
+- Observação metodológica: tudo isto só acontece com eventos extras (`EXTRA_EVENTS`), nunca no gate padrão.
+
+## 89. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
