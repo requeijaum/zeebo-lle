@@ -876,7 +876,16 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Hipótese anterior (tabela zerada em `0x1145CDD0` como causa) está, portanto, **refutada** como causa do fault; a seção 112 vale só pelo dado medido (a região está zerada).
 - Estado: a frente "OEM sem injeção" depende de entender e aplicar a relocação de literais do módulo OEM carregado pelo sistema. Sem esse dado, cada novo auxiliar do OEM que eu chamar à mão vai tropeçar no mesmo padrão. Fica registrado como bloqueio de conhecimento, não de código.
 
-## 114. Próximos passos naturais
+## 114. Resolvido: o monitor OEM envia `0x7B03` sozinho (sem injeção) quando o `IHID` do harness muda a lista
+
+- **A chave era a convenção de globais** (seções 111 e 113). Em `APPS.bin` há 60 sites `ldr rX,[pc,#lit]; add rX,pc,rX; ldr rd,[rX,#-4]` com `g = 0x10988861` (endereço de uma função Thumb com o bit 0). Os outros módulos do firmware usam `g` par (`0x108388FC`, `0x10DEB518`, ...) e o prefixo `[g-4]` vale `0x10A7440C`, a tabela `AEEHelperFuncs` real. Os 60 sites ímpares **também** querem essa tabela: o Unicorn lê o endereço desalinhado e devolve lixo. `ZWHEEL_LLE_OEM_FIXLDR=1` varre o segmento principal do APPS (`0x1013A000`, `0x12D2000`), acha esses 60 sites e, no gancho de código, entrega `AEE_HELPER_TABLE_VA` no registrador de destino e pula a instrução.
+- Com isso `0x107ADE54(ctx)` (inicialização do monitor, `OEM_HID=2`) termina com `rc=0`: registra o sinal do monitor (`0x10D6DC90`), chama o slot 6 do `IHID` e enumera.
+- **Contrato da enumeração** (`0x10D55D08`): `IHID->vtbl[7](hid, 0x0106C3FD, buf, n, &quantos)` em duas chamadas: com `buf=0` devolve só a contagem em `*quantos`, depois preenche `buf` com os ids (4 bytes cada). O monitor guarda contagem e lista em `ctx+4`/`ctx+8` e, a cada disparo, compara a lista nova com a guardada; **dispositivo novo** gera `shell->vtbl[21](shell, 3, classe_do_applet, 0x7B03, 0, item)`, dispositivo que sumiu gera `0x7B04`. `classe_do_applet` vem do slot 8 do shell (applet ativo); o harness devolve `0x01070798` com `OEM_HID`.
+- **Resultado medido** (`ZWHEEL_LLE_HID_DEVICES_INIT=0 ZWHEEL_LLE_HID_EVENT=1 ZWHEEL_LLE_OEM_FIXLDR=1 ZWHEEL_LLE_OEM_HID=2 ZWHEEL_LLE_DIALOG=1`, `VCLOCK=5000 VCLOCK_MAX=8000`, um evento extra qualquer como `0x7b0c:0`): na inicialização a lista tem 0 dispositivos; no disparo do monitor ela tem 1 e aparece `[shell-slot21] r1=3 r2=0x01070798 r3=0x00007b03 lr=0x10d6dfc4`, o applet recebe o evento, executa `0x1607395C` e o construtor do diálogo `0x16041C40` (`[hitpc]`), tudo sem injetar `0x7B03`. Com a lista igual na inicialização e no disparo (`HID_DEVICES_INIT` não definido) o monitor não envia nada, como deve ser: só reporta mudança.
+- Variáveis novas: `ZWHEEL_LLE_OEM_FIXLDR`, `ZWHEEL_LLE_HID_DEVICES_INIT`, `ZWHEEL_LLE_HID_DEVICES`. O gate padrão (sem elas) não muda: `PASS draws=1574 timers=197 textos=24 eventos=57`.
+- Corrige a seção 113: a hipótese "relocação de literais" estava errada; faltava só emular a leitura desalinhada que o hardware real trata como leitura do prefixo.
+
+## 115. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

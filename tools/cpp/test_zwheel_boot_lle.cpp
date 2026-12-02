@@ -138,6 +138,7 @@ static constexpr u32 IFONT_OBJ  = 0x2f002a00u, IFONT_VT  = 0x2f002b00u;
 static constexpr u32 IENV_OBJ   = 0x2f002c00u, IENV_VT   = 0x2f002d00u;
 static constexpr u32 IBMP_OBJ   = 0x2f002e00u, IBMP_VT   = 0x2f002f00u;
 static constexpr u32 IHEAP_OBJ  = 0x2f003100u, IHEAP_VT  = 0x2f003300u;
+static bool g_oem_polled = false;   // o monitor OEM ja foi disparado a mao
 static u32 g_oem_cb = 0, g_oem_ctx = 0;   // monitor OEM (0x10D6DC90) e seu contexto
 static u32 g_hid_cb = 0, g_hid_ctx = 0, g_hid_pending = 0, g_hid_cb2 = 0, g_hid_ctx2 = 0;   // 2o sinal: por dispositivo   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
 static constexpr u32 ISCB_OBJ   = 0x2f003400u, ISCB_VT   = 0x2f003500u;
@@ -756,7 +757,20 @@ static u32 call_guest(Harness* h, u32 entry, u32 r0, u32 r1, u32 r2, u32 r3);
 
 static std::set<u32> g_wdg_this;   // 'this' vistos no HandleEvent de widget (0x1133EB14)
 static std::vector<u32>* g_keypc = nullptr;   // ZWHEEL_LLE_KEY_APPLET: PCs de modulo executados na entrega da tecla
+// Codigo OEM do APPS.bin: 60 sites fazem `g = ldr [pc,#lit] + pc; ldr rd,[g,#-4]` com g = 0x10988861 (endereco Thumb com bit 0).
+// O firmware real le o ponteiro das funcoes auxiliares ali (como o prefixo AEEMod_Load dos modulos de g par); o Unicorn le o
+// endereco desalinhado e devolve lixo. ZWHEEL_LLE_OEM_HID emula a leitura nesses sites (pc -> registrador de destino).
+static std::unordered_map<u32, int> g_oem_ldr;
 static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
+    if (!g_oem_ldr.empty()) {
+        const auto it = g_oem_ldr.find(static_cast<u32>(address));
+        if (it != g_oem_ldr.end()) {
+            const u32 v = AEE_HELPER_TABLE_VA, np = static_cast<u32>(address) + 4u;
+            uc_reg_write(uc, UC_ARM_REG_R0 + it->second, &v);
+            uc_reg_write(uc, UC_ARM_REG_PC, &np);
+            return;
+        }
+    }
     auto* h = static_cast<Harness*>(ud);
     const u32 pc = static_cast<u32>(address);
     if (g_keypc && pc >= 0x16000000u && pc < 0x16100000u) g_keypc->push_back(pc);
@@ -1753,6 +1767,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
+            if (slot == 8 && std::getenv("ZWHEEL_LLE_OEM_HID")) {   // o monitor OEM pergunta a classe do applet ativo (0x10D6DDD4)
+                out = 0x01070798u;
+                break;
+            }
             if (slot == 21) {  // SendEvent(this, flags=r1, cls=r2, evt=r3, wp=[sp], dwp=[sp+4])
                 u32 wparam[2] = {0, 0};
                 uc_mem_read(uc, sp, wparam, 8);
@@ -2154,6 +2172,22 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 } else {
                     out = 1;
                 }
+                break;
+            }
+            if (slot == 7 && lr == 0x10f4aa58u && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
+                // 0x10D55D08 (monitor OEM): lista de dispositivos em duas chamadas, IHID->vtbl[7](hid, iid, buf, n, &quantos):
+                // 1a com buf=0 devolve a contagem; 2a preenche buf com os ids. Um dispositivo (id 1); ZWHEEL_LLE_HID_DEVICES muda a contagem.
+                u32 sp_now = 0, outp = 0;
+                uc_reg_read(uc, UC_ARM_REG_SP, &sp_now);
+                uc_mem_read(uc, sp_now, &outp, 4);
+                const char* nd = std::getenv("ZWHEEL_LLE_HID_DEVICES");
+                const char* ni = std::getenv("ZWHEEL_LLE_HID_DEVICES_INIT");   // dispositivos na inicializacao (antes do 1o poll do monitor)
+                const u32 ndev = (!g_oem_polled && ni) ? static_cast<u32>(std::strtoul(ni, nullptr, 0))
+                                                        : (nd ? static_cast<u32>(std::strtoul(nd, nullptr, 0)) : 1u);
+                if (r2) for (u32 k = 0; k < ndev && k < r3; ++k) { const u32 id = k + 1; uc_mem_write(uc, r2 + 4u * k, &id, 4); }
+                if (outp) uc_mem_write(uc, outp, &ndev, 4);
+                std::printf("    [IHID] lista iid=0x%08x buf=0x%08x n=%u -> %u dispositivo(s)\n", r1, r2, r3, ndev);
+                out = 0;
                 break;
             }
             if (slot == 3 && std::getenv("ZWHEEL_LLE_HID_EVENT")) {   // OpenDevice(this, id, &pDev): devolve o dispositivo
@@ -3347,10 +3381,36 @@ int main() {
                         uc_mem_read(uc, AEE_HELPER_TABLE_VA, tbl.data(), tbl.size());
                         uc_mem_write(uc, 0x1145cdd0u, tbl.data(), tbl.size());
                     }
+                    if (std::getenv("ZWHEEL_LLE_OEM_FIXLDR")) {   // acha os sites do idioma e liga a emulacao (varre o segmento principal do APPS)
+                        const u32 base = 0x1013a000u, size = 0x12d2000u;
+                        std::vector<u32> img(size / 4u);
+                        uc_mem_read(uc, base, img.data(), size);
+                        for (u32 i = 0; i + 8 < img.size(); ++i) {
+                            const u32 w = img[i];
+                            if ((w & 0x0f7f0000u) != 0x051f0000u || !((w >> 20) & 1u)) continue;
+                            const u32 va = base + i * 4u, rd = (w >> 12) & 0xfu, imm = w & 0xfffu;
+                            const u32 la = va + 8u + (((w >> 23) & 1u) ? imm : static_cast<u32>(-static_cast<int32_t>(imm)));
+                            if (la < base || la + 4u > base + size) continue;
+                            const u32 lit = img[(la - base) / 4u];
+                            for (u32 k = 1; k <= 2; ++k) {
+                                const u32 w2 = img[i + k];
+                                if (((w2 >> 20) & 0xffu) != 0x08u || ((w2 >> 16) & 0xfu) != 15u || (w2 & 0xfu) != rd || (w2 & 0xff0u) != 0u) continue;
+                                const u32 rd2 = (w2 >> 12) & 0xfu;
+                                if (((va + 4u * k + 8u + lit) & 0xffffffffu) != 0x10988861u) continue;
+                                for (u32 j = 1; j <= 2; ++j) {
+                                    const u32 w3 = img[i + k + j];
+                                    if ((w3 & 0x0fff0fffu) == (0x05100004u | (rd2 << 16)))
+                                        g_oem_ldr[base + (i + k + j) * 4u] = static_cast<int>((w3 >> 12) & 0xfu);
+                                }
+                            }
+                        }
+                        std::printf("    [oem-fixldr] %zu sites do idioma com g=0x10988861\n", g_oem_ldr.size());
+                    }
                     const u32 rc = call_guest(&h, 0x107ade54u, octx, 0, 0, 0);
                     std::printf("    [oem-hid] 0x107ADE54(ctx 0x%08x) rc=0x%08x callback=0x%08x ctx=0x%08x\n", octx, rc, g_oem_cb, g_oem_ctx);
                     if (g_oem_cb) {
                         g_hid_pending = 1;
+                        g_oem_polled = true;
                         const int before = h.draws;
                         const u32 rc2 = call_guest(&h, g_oem_cb, g_oem_ctx, 0, 0, 0);
                         pump();
