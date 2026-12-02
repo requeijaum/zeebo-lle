@@ -672,7 +672,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com o evento extra os portões do harness ficam vermelhos (`RED:oem-ctor` com `ICM ctor ... rc=0xFFFFFFFE`, `RED:bar-resdata` com `LoadResData('fs:/sys/aeecontrols.bar', id=4)` vazio, `FAIL: totals ... textos=0`): eles foram escritos para o boot sem entrada e partem do estado inicial; são instrumentos de exploração com `EXTRA_EVENTS`, não regressão.
 - Pontos reais que o experimento expôs: (1) o ICM (`0x10CA68D0`) falha ao ser construído depois de `0x7B03` (rc `0xFFFFFFFE` é falha do Unicorn, ver seção 78) e (2) `aeecontrols.bar` id 4 não existe nos dumps (o `fs:/sys/aeecontrols.bar` não está disponível), o que impede qualquer widget de controles de se montar como no aparelho.
 
-## 85. Próximos passos naturais
+## 85. Causa dos `[FAULT]` depois de trocar de formulário: callbacks de display sem `CALLBACK_Cancel`
+
+- Depois de `0x7B03` o log tem 155 `[FAULT]` iguais: `entry=0x11354159` (o ouvinte do display do widget de texto, seção 60), `UC_ERR_READ_UNMAPPED` em `pc=0x11354190`, `r0=0`, `r4=` o widget (`0x302FCBA0`, `0x3030B330`, ...). São os widgets do formulário **anterior** (soltos por `0x1607395C`) cujo `AEECallback` continua na fila `resume_q` do harness.
+- Causa no harness: o slot 3 do `IDisplay` guarda `{pfnNotify, pNotifyData}` em `resume_q` sem guardar o endereço do `AEECallback` nem preencher `pfnCancel` (`+4`). No aparelho, o destrutor do widget chama `CALLBACK_Cancel(pcb)`, que usa `pfnCancel` para tirar o callback da fila; aqui nada o tira, então o callback dispara sobre memória já liberada. O mesmo vale para `ISHELL_Resume` (slot 36) e para os timers (`CancelTimer` casa por `pfn`/`pUser`, mas o `SetTimerEx` com `AEECallback` não grava o endereço do callback).
+- O harness trata o `-2` como "ignorar" e segue, então os `FAULT` são ruído; mas o gate `oem-ctor` também vira `rc=0xFFFFFFFE` depois dessa sequência, o que indica que a pilha/estado do Unicorn fica sujo após falhas em cascata. Não confirmei que a causa é a mesma.
+- Correção prevista (não feita): gravar o endereço do `AEECallback` ao enfileirar, apontar `pfnCancel` para um endereço de stub do harness reconhecido no hook de código e, quando o guest chamar `CALLBACK_Cancel`, retirar a entrada de `resume_q`/`timers`. Isso é pré-requisito para trocar de formulário sem lixo e, portanto, para navegar entre telas.
+
+## 86. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
