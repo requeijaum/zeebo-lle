@@ -1002,7 +1002,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             }
         }
         if (!want.empty() && want.count(pc) && (hit.insert(pc).second || std::getenv("ZWHEEL_LLE_HITPC_ALL")))
-            std::printf("    [hitpc] 0x%08x r0=0x%08x r1=0x%08x lr=0x%08x\n", pc, r0, r1, lr);
+            std::printf("    [hitpc] 0x%08x r0=0x%08x r1=0x%08x r2=0x%08x lr=0x%08x\n", pc, r0, r1, r2, lr);
     }
     if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_ICM") && (pc == 0x11139C18u || pc == 0x11139C22u)) {
         // 0x11139C10: obj = thunk(); rc = obj->vtbl[5](obj, 0x101E7EC9, &out); a leitura de [out+0x10] depende de rc/out.
@@ -3469,6 +3469,26 @@ int main() {
                                     u32 ov[4] = {0};
                                     uc_mem_read(uc, ob, ov, sizeof(ov));
                                     std::printf("    [oem-cmd] evt 0x800 wp=0x%04x rc=%u saida=%08x %08x %08x %08x\n", wp, rc4, ov[0], ov[1], ov[2], ov[3]);
+                                }
+                            }
+                            if (const char* ko = std::getenv("ZWHEEL_LLE_OEM_KEYS_OBJ")) {   // "0xOBJ:0xKEY,0xKEY": so esse objeto (HandleEvent = vtbl[3])
+                                char* en = nullptr;
+                                const u32 ob2 = static_cast<u32>(std::strtoul(ko, &en, 0));
+                                u32 vt2 = 0, he3 = 0;
+                                uc_mem_read(uc, ob2, &vt2, 4);
+                                if (vt2) uc_mem_read(uc, vt2 + 12u, &he3, 4);
+                                if (const char* hv = std::getenv("ZWHEEL_LLE_OEM_KEYS_HE")) he3 = static_cast<u32>(std::strtoul(hv, nullptr, 0));   // HandleEvent explicito (ex.: 0x1133EB15)
+                                for (const char* q = (*en == ':') ? en + 1 : en; *q && he3;) {
+                                    char* e2 = nullptr;
+                                    const u32 kk = static_cast<u32>(std::strtoul(q, &e2, 0));
+                                    if (e2 == q) break;
+                                    q = (*e2 == ',') ? e2 + 1 : e2;
+                                    std::printf("    [oem-obj] --- AVK 0x%04x em obj=0x%08x he=0x%08x\n", kk, ob2, he3);
+                                    const u32 rc6 = call_guest(&h, he3, ob2, 0x100u, kk, 0);
+                                    pump();
+                                    u32 now = 0;
+                                    uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);
+                                    std::printf("    [oem-obj] rc=%u dialogo=0x%08x\n", rc6, now);
                                 }
                             }
                             if (const char* kc = std::getenv("ZWHEEL_LLE_OEM_KEYS_CREATED")) {   // tecla a cada objeto criado depois do diálogo (HandleEvent = vtbl[3])

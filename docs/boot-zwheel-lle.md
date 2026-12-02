@@ -962,7 +962,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_OEM_KEYS_CREATED=0xE035` entrega a tecla (`vtbl[3]`) a cada um dos últimos 40 objetos criados, depois do `0x7B03` real. O objeto `clsid=0x01028E3F` criado logo depois do diálogo (`0x301B6F90`, filho de `0x301B6F08`) responde `rc=1` (as outras instâncias da mesma classe também; as de `0x01028E35` dão `-2`, falha do harness ao chamar). O tratador do diálogo `0x16041A6C` recebe então uma rajada de eventos (`0x800`, `0x801`, `0x100`, `0x101`, `0x104`, `0x110`), mas o destrutor `0x160419C4` **não** executa e `[pApplet+0x33EC]` continua `0x301B6F08`.
 - Leitura: a ativação do botão chega ao tratador do diálogo, mas o comando que fecha não é gerado (ou o diálogo trata e não destrói). A chamada solta aos 40 objetos mistura widgets que não são do diálogo, então a rajada não prova que a causa seja o botão; falta chamar **só** o botão `0x301B6F90` e comparar os eventos que o diálogo recebe antes e depois.
 
-## 125. Próximos passos naturais
+## 125. Correção da seção 124: `vtbl[3]` dos widgets não é `HandleEvent`
+
+- `0x113412B4` (o `vtbl[3]` do objeto `clsid=0x01028E3F` na seção 124) recebe **um retângulo** em `r2` (lê `ldrh [r6]`, `[r6+2]`, ...) e não `(evt, wp, dwp)`: é um método de geometria/invalidação, não o `HandleEvent` do botão. Logo, os `rc=1` de `OEM_KEYS_CREATED` e de `OEM_KEYS_OBJ` na seção 124 **não** mostram que o botão tratou o `SELECT`; mostram que esse método de retângulo devolveu 1 com uma tecla no lugar do retângulo. A leitura "o SELECT chega ao botão" fica retirada.
+- Medido com o `HandleEvent` de widget conhecido (`0x1133EB14`, o mesmo usado em `KEY_WIDGET`, passado por `ZWHEEL_LLE_OEM_KEYS_HE=0x1133EB15` e `ZWHEEL_LLE_OEM_KEYS_OBJ=0xOBJ:0xKEY`): `AVK 0xE035` em `0x301B6F90` dá `rc=0` e nenhum evento chega ao tratador do diálogo. O botão não ativa (provavelmente exige foco/habilitação que a bancada não dá), mas não chequei esses campos.
+- Também na rajada de criação o diálogo recebe `0x801` com `wp=0x507B`, `0x5064` e `0x5065` (lidos com `HITPC_ALL`, que agora imprime `r2`): são os comandos dos botões do diálogo, na ordem em que o firmware os registra.
+- `ZWHEEL_LLE_HITPC` imprime também `r2`.
+
+## 126. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
