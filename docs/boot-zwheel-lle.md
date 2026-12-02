@@ -785,7 +785,16 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - No harness, o sinal fica com `callback=0x1601E968 ctx=0x300D4950` (capturado com `ZWHEEL_LLE_HID_EVENT=1`, que também não deixa mais o stub genérico do `ISCB` gravar `ISIG_OBJ` em cima do código do callback, o que acontecia nas chamadas com `r1`/`r2` apontando para código). Chamando o callback à mão depois do boot (`ZWHEEL_LLE_HID_EVENT=1`) o laço sai logo (`rc=0x2F007000`, `draws+0`): o stub do `IHID` não foi alcançado nessa chamada (`[IHID]` não aparece com `TRACE_HID`), então a causa de o slot 5 não devolver `0` ainda está aberta: falta confirmar se `[ctx+4]` é mesmo o `IHID_OBJ` do harness no momento da chamada.
 - O que isso já dá de firme: o conjunto mínimo para o `tectoy` receber um evento de conexão é `slot 5 = 0` uma vez (com `id` em `[r2-4]`) e `slot 4` escrevendo `ev = {0x0106C3FD, ..., [+0xC] = 1, [+0x10] = id}`; o harness ainda não consegue provar o efeito.
 
-## 101. Próximos passos naturais
+## 101. Defeito do harness: o `IHID` nunca foi atendido (trampolins fora da faixa do gancho)
+
+- As famílias de trampolins ocupam `TRAMP_BASE + (base+slot)*4`; a do `IHID` começa no índice 1024 (`0x2F011000`), mas o gancho só tratava `pc < TRAMP_BASE + 4096` (índices 0..1023). Todas as chamadas ao `IHID` caíam no `bx lr` de preenchimento e devolviam `r0` intacto (o próprio `IHID_OBJ`), em vez de passarem pelo `case F_IHID`. Por isso `TRACE_HID` nunca imprimia nada e a seção 73 dizia "só rastreia".
+- Corrigido (limite `4608` = 1152 trampolins). O gate padrão continua `PASS draws=1574 timers=197 textos=24 eventos=57`.
+- Agora `ZWHEEL_LLE_TRACE_HID=1` mostra, no boot: slot 6 (`this, id=0, ...`: registro do sinal, com o identificador de `this+0xC`) e slot 7 duas vezes com `r1 = 0x0106C3FD` e `0x0106C3FC`, `r3 = 2` (o `0x16087614` registra os dois tipos de evento junto ao `IHID`).
+- Com `ZWHEEL_LLE_HID_EVENT=1|0` (conectado|desconectado) o callback `DeviceConnectCB` (`0x1601E968`, `ctx 0x300D4950`) passa a ser disparado depois do boot: o slot 5 devolve `0` uma vez (`id=0`), o slot 4 entrega `ev = {0x0106C3FD, 0, 0, conectado, id}` e o laço termina no segundo slot 5 (`rc=1`).
+- Efeito medido: com `HID_EVENT=1` o callback chama `0x16087528` (sem falha, `draws+0`, nenhum `0x1607395C`); com `HID_EVENT=0` chama `0x16084A10`, que cria **outro** sinal de HID (callback `0x16034C30`, `ctx 0x300D4960`) e falha dentro dele (`rc=0xFFFFFFFE`). Então a ordem das duas funções na seção 100 estava invertida em relação ao que eu supus pelo nome: `ev[+0xC] != 0` vai para `0x16087528` e `== 0` para `0x16084A10`, que abre o dispositivo (cria o segundo sinal).
+- Nenhum dos dois caminhos chama `0x1607395C`, então a mensagem "controle conectado" (`0x7B03`) não nasce do `DeviceConnectCB`: o `0x7B03`/`0x7B04` vem de outra parte (provavelmente do próprio sinal do dispositivo aberto, `0x16034C30`).
+
+## 102. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

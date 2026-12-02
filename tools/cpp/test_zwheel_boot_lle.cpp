@@ -138,7 +138,7 @@ static constexpr u32 IFONT_OBJ  = 0x2f002a00u, IFONT_VT  = 0x2f002b00u;
 static constexpr u32 IENV_OBJ   = 0x2f002c00u, IENV_VT   = 0x2f002d00u;
 static constexpr u32 IBMP_OBJ   = 0x2f002e00u, IBMP_VT   = 0x2f002f00u;
 static constexpr u32 IHEAP_OBJ  = 0x2f003100u, IHEAP_VT  = 0x2f003300u;
-static u32 g_hid_cb = 0, g_hid_ctx = 0;   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
+static u32 g_hid_cb = 0, g_hid_ctx = 0, g_hid_pending = 0;   // callback do sinal do HID (ZWHEEL_LLE_HID_EVENT)
 static constexpr u32 ISCB_OBJ   = 0x2f003400u, ISCB_VT   = 0x2f003500u;
 static constexpr u32 ISIG_OBJ   = 0x2f003600u, ISIG_VT   = 0x2f003700u;
 static constexpr u32 IFILE_VT   = 0x2f003800u;
@@ -1304,7 +1304,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     }
 
     // ---------------- Objetos de plataforma ----------------
-    if (pc < TRAMP_BASE || pc >= TRAMP_BASE + 4096u) return;
+    if (pc < TRAMP_BASE || pc >= TRAMP_BASE + 4608u) return;   // 1152 trampolins (a familia IHID comeca em 1024)
     const u32 idx = (pc - TRAMP_BASE) / 4u;
 
     if (idx >= fam_base(F_IEGL) && idx < fam_base(F_IEGL) + kGlSize) {
@@ -2140,6 +2140,19 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_HID"))
                 std::printf("    [IHID] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n", static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
             if (slot <= 1) { out = 1; break; }
+            if (slot == 5 && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
+                // slot 5 = proximo evento: (this, &id, &x, 0) devolve 0 enquanto houver; um evento por disparo do sinal.
+                if (g_hid_pending > 0) {
+                    --g_hid_pending;
+                    const u32 zero = 0;
+                    uc_mem_write(uc, r1, &zero, 4);
+                    uc_mem_write(uc, r2, &zero, 4);
+                    out = 0;
+                } else {
+                    out = 1;
+                }
+                break;
+            }
             if (slot == 4 && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
                 // slot 4 do IHID (lido no callback 0x1601E968..): GetEvent(this, id, &ev). ev[0]=tipo 0x0106C3FD,
                 // ev[+0xC]=indicador (ZWHEEL_LLE_HID_EVENT=1 conectado, 0 desconectado), ev[+0x10]=id do dispositivo.
@@ -2319,8 +2332,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (slot == 3 && lr == 0x1602fc54u && std::getenv("ZWHEEL_LLE_HID_EVENT")) {
                 // 0x1602FC30(this+8, callback, ctx, 0, &id): guarda o callback do HID (0x1601E968) e o contexto, sem
                 // gravar em cima do codigo (o stub generico grava ISIG_OBJ em r1/r2/r3).
-                g_hid_cb = r1;
-                g_hid_ctx = r2;
+                if (!g_hid_cb) { g_hid_cb = r1; g_hid_ctx = r2; }
                 std::printf("    [ISCB] sinal do HID: callback=0x%08x ctx=0x%08x\n", r1, r2);
                 out = 0;
                 break;
@@ -3287,6 +3299,12 @@ int main() {
                     }
                 }
                 if (std::getenv("ZWHEEL_LLE_HID_EVENT") && g_hid_cb) {   // dispara o sinal do HID: callback(ctx)
+                    u32 hid = 0, hvt = 0, s4 = 0, s5 = 0;
+                    uc_mem_read(uc, g_hid_ctx + 4u, &hid, 4);
+                    if (hid) uc_mem_read(uc, hid, &hvt, 4);
+                    if (hvt) { uc_mem_read(uc, hvt + 0x10u, &s4, 4); uc_mem_read(uc, hvt + 0x14u, &s5, 4); }
+                    std::printf("    [hid-signal] [ctx+4]=0x%08x vtbl=0x%08x slot4=0x%08x slot5=0x%08x (IHID_OBJ=0x%08x IHID_VT=0x%08x)\n", hid, hvt, s4, s5, IHID_OBJ, IHID_VT);
+                    g_hid_pending = 1;
                     const int before = h.draws;
                     const u32 rc = call_guest(&h, g_hid_cb, g_hid_ctx, 0, 0, 0);
                     pump();
