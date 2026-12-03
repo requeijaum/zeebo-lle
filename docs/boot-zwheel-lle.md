@@ -1003,7 +1003,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Interpretação (hipótese): a tela do `0x5EE` é um passo intermediário e o menu principal depende de um evento/estado posterior ao "pressione 1" (a tecla do botão 1 é `AVK_GP_1`, seção 129); sem o código do tratador de tecla do diálogo de firmware não reproduzi essa transição.
 - Corrige a seção 108/109 em um ponto: `0x16087528` é o tratamento de **remoção** de dispositivo (libera os objetos em `+0x2C`, `+0x30`, `+0x10` da entrada), não "conexão"; a conexão é `0x16084A10`. Com `HID_EVENT=1` o harness dispara o ramo de remoção; para conexão use `HID_EVENT=0`.
 
-## 131. Próximos passos naturais
+## 131. O formulário de diálogo do firmware fala um protocolo de propriedades; o `0x5EE` não instala ouvinte de fechamento
+
+- O tratador `0x10426504` (firmware, Thumb) implementa um **protocolo de propriedades**: `EVT 0x800` = ler, `EVT 0x801` = gravar, `wp` = id, `dwp` = ponteiro (saída na leitura). Ids vistos: `0x5000` (pai, `[+0x20]`), `0x5064` e `0x5065` (liga/desliga e instala o filho `[+0x24]` com registro de retorno `0x10426D3F`), `0x5066..0x5069`, `0x506A/0x506B` (`[+0x58]`, `[+0x60]`), `0x506C`, `0x5074`, `0x507B`, `0x50C8/0x50C9` (`[+0x50]`, `[+0x54]`), e **`0x512F` = `[dlg+0x28]` (16 bits), a tecla de aceitar** (seção 128). O `EVT_KEY` só é tratado quando a tecla é `0xE030` ou igual a `[dlg+0x28]` (e `[+0x28]` não é 0).
+- O ouvinte de fechamento do `tectoy` (`0x1604194C`, evento `0x1000`: chama o retorno em `[ouvinte+0x14]`, depois `[ouvinte+0x1C]` com o contexto `[ouvinte]`, e libera o objeto) é instalado por **uma única** rotina do `tectoy`, em `0x16063584` (monta `[o+0xC]=0x1604194C`, `[o+0x1C]=cb`, `[o]=ctx` e registra pelo slot 3 do diálogo), dentro da função de "mostrar formulário com retorno" que tem como início `0x16063504`. Medido: essa rotina **não executa** no boot nem na cadeia do `0x7B03`; o `0x1607395C` do `0x5EE` monta o diálogo sem retorno. Portanto o `0x5EE` não tem um ouvinte de fechamento: o destrutor `0x160419C4` só roda quando o applet substitui o diálogo (seção 121) ou quando outra tela o fecha.
+- `ZWHEEL_LLE_OEM_NOTIFY=0xFN` chama `fn(dlg)` (ex.: `0x10426D3F`) com o diálogo real: devolve `dlg`, sem desenhar nem destruir.
+- Consequência: a confirmação com "1" (`AVK_GP_1`) provavelmente não **fecha** o `0x5EE` por si; ela deve alimentar o estado do applet (`app+0x3610`, os bits de `0x7B02`, seção 83) para a tela seguinte. É o que falta testar: entregar `AVK_GP_1` pelo formulário raiz depois de configurar `[dlg+0x28]` pela propriedade `0x512F` (`EVT 0x801`) e conferir `app+0x3610`.
+
+## 132. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

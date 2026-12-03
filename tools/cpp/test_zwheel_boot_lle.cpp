@@ -3482,6 +3482,15 @@ int main() {
                                 const uint16_t kv = static_cast<uint16_t>(std::strtoul(dk, nullptr, 0));
                                 uc_mem_write(uc, dlg + 0x28u, &kv, 2);
                             }
+                            if (const char* nf = std::getenv("ZWHEEL_LLE_OEM_NOTIFY"); nf && dlg) {   // chama o callback de notificacao do botao registrado pelo dialogo (0x10426D3F(dlg))
+                                const u32 fn = static_cast<u32>(std::strtoul(nf, nullptr, 0));
+                                const int b3 = h.draws;
+                                const u32 rc8 = call_guest(&h, fn, dlg, 0, 0, 0);
+                                pump();
+                                u32 now = 0;
+                                uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);
+                                std::printf("    [oem-notify] fn=0x%08x(dlg) rc=0x%08x draws+%d dialogo=0x%08x\n", fn, rc8, h.draws - b3, now);
+                            }
                             if (const char* kr = std::getenv("ZWHEEL_LLE_OEM_KEYS_ROOT")) {   // teclas "0xE030,.." pelo formulario raiz do applet ([pApplet+0x24], vtbl[3])
                                 u32 root = 0, rvt = 0, rhe = 0;
                                 uc_mem_read(uc, h.p_applet + 0x24u, &root, 4);
