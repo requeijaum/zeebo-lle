@@ -1037,7 +1037,16 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_PAINT_DISP=canvas` entrega o canvas a `0x16020BDC`: a rotina passa de `0x16020C34` até a chamada do gancho (`pc=0x16020CE8`, `[app+0x1E8]=0x27E4`, lixo), onde para. Falta um gancho válido em `[app+0x1E8]` e um passo que o instale: `0x1606321C(app)` falha em `0x16063250` ao chamar `vtbl[6]` de um objeto de `app` (`[r4+...]`) que está com lixo (`0x2590`), ou seja, depende de estado de `app` (objetos em `app+0x210`/`+0x214`) que só existe depois de uma etapa anterior da máquina de estados.
 - Próximo passo: achar quem preenche `app+0x210`/`+0x214` e `app+0x1E8` em um boot real (varrer escritas com `ZWHEEL_LLE_WATCH` nessas posições e ver qual etapa as grava), e que evento do applet a dispara.
 
-## 136. Próximos passos naturais
+## 136. As rotinas de "cena" do `tectoy` não têm entrada pelos eventos do applet; os valores de `app+0x1E8/0x210/0x214` são modelo não relocado
+
+- `ZWHEEL_LLE_WATCH` em `app+0x1E8` (`0x30024BE8`) e em `app+0x210..0x217` (`0x30024C10`): a única escrita no boot é a cópia da **imagem de dados inicial** do módulo (`0x160008D0`, cópia de 32 bytes por vez); os valores são deslocamentos de módulo, não ponteiros (`0x27E4`, `0x2BC4`, `0x2C27`, `0x2590`). Ou seja, eles **não** são objetos, e o `lr=0x2847` dos relatos é dado copiado pelo `ldm`, não um endereço de execução (`0x160008D0` é `memcpy`).
+- Falha do instalador `0x1606321C` (seção 135): `0x16063250` chama `vtbl[6]` do objeto embutido em `app+0x1C0`, que no `tectoy` é uma estrutura de **`AEECallback`** (`+0x1C8` função, `+0x1CC` contexto, montada em `0x16061770`); o objeto que ele espera é preenchido por `0x160615D8`, que é o passo anterior da cena e tampouco roda.
+- Mapa das rotinas de cena (todas sem chamador por `bl`, ligadas por ponteiros montados com `ldr`+`add pc`): `0x1601DEE0 → 0x1601DD30 → 0x1606B1A4 → 0x16021150 → 0x160213D0 (palco)`; `0x160615D8 → 0x1606321C → 0x1606B1A4`; `0x1605EBEC → 0x1605B8C4`; `0x16061430 → 0x160602B8`; `0x1605C42C/0x1605CF5C/0x1605D2E0/0x1605D8F8 → 0x1605D1F0 → 0x1605D0E4`. Gravadoras de `[app+0x1E8]`: `0x1605C1C4`, `0x1605C86C`, `0x1605D0E4`, `0x1605E77C`, `0x1605E830`, `0x1605F558`, `0x16060838`, `0x1606321C`, `0x160213D0`.
+- Medição: `HITPC` nas 21 rotinas acima, no boot e depois de `EXTRA_EVENTS` `0x7B0A`(wp 0 e 1), `0x7B0B`, `0x7B0E`, `0x7B02`, `0x7000`, `0x8`, `0x110`: **nenhuma executa**. Nenhum evento do applet que testei entra na máquina de cenas.
+- Hipótese (não verificada): a entrada é uma rotina de cena iniciada por um **temporizador ou retorno de `AEECallback`** registrado pelo próprio fluxo da animação de abertura (por isso `app+0x1C0` é um `AEECallback`), e depende de uma etapa de carga (bitmaps do roller) que a bancada não completa.
+- Próximo passo: listar os registros de `ISHELL_SetTimer`/`AEECallback` feitos pelo `tectoy` no boot (endereços de retorno em `[timer]`) e ver qual deles aponta para uma rotina de cena; o `[timer-cb]` do harness já registra os endereços.
+
+## 137. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
