@@ -3335,6 +3335,24 @@ int main() {
             // ZWHEEL_LLE_KEY_ROOT=1: entrega EVT_KEY (0x100) AVK 0xE000..0xE020 ao RootForm (0x01028E51) pelo
             // HandleEvent (slot 3 da vtable do form) e mostra rc, draws e se o framebuffer mudou. O BREW entrega
             // a tecla primeiro aos tratadores de widget e so depois ao applet.
+            if (const char* pt = std::getenv("ZWHEEL_LLE_PAINT")) {   // ZWHEEL_LLE_PAINT=0xINSTALADOR (0 = nenhum): chama 0x16020BDC (pintura do formulario) com o RootForm
+                const u32 inst = static_cast<u32>(std::strtoul(pt, nullptr, 0));
+                u32 root = 0;
+                uc_mem_read(uc, h.p_applet + 0x24u, &root, 4);
+                if (inst > 1) {
+                    const u32 r0 = call_guest(&h, inst, h.p_applet, 0, 0, 0);
+                    u32 hook = 0, hctx = 0;
+                    uc_mem_read(uc, h.p_applet + 0x1e8u, &hook, 4);
+                    uc_mem_read(uc, h.p_applet + 0x1ecu, &hctx, 4);
+                    std::printf("    [paint] instalador 0x%08x rc=0x%08x gancho [+0x1E8]=0x%08x [+0x1EC]=0x%08x\n", inst, r0, hook, hctx);
+                }
+                const int b4 = h.draws;
+                const u32 rc9 = call_guest(&h, 0x16020bdcu, h.p_applet, root, 0, 0);
+                pump();
+                u32 hook2 = 0;
+                uc_mem_read(uc, h.p_applet + 0x1e8u, &hook2, 4);
+                std::printf("    [paint] 0x16020BDC(app, root=0x%08x) rc=0x%08x draws+%d gancho agora=0x%08x\n", root, rc9, h.draws - b4, hook2);
+            }
             if (std::getenv("ZWHEEL_LLE_KEY_ROOT")) {
                 u32 root_o = 0, root_vt = 0, he = 0;
                 for (const auto& c : h.created) if (c.clsid == 0x01028e51u && c.obj) { root_o = c.obj; root_vt = c.vt; }

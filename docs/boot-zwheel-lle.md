@@ -1022,7 +1022,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Corrige a tabela de teclas de confirmação da wiki (12-01): lá `0xE064` foi tratado como "tecla de confirmar"; o certo é `0xE063` (botão 1) e `0xE064` (botão 2, voltar) pela tabela do firmware.
 - `[extra-event]` agora imprime `app+0x3610` e o número de timers.
 
-## 134. Próximos passos naturais
+## 134. Onde o palco 3D é criado e quem o dispara (mapa estático, nada disso roda no boot)
+
+- A classe `0x01028E14` (o `OwnerDrawWidget` do roller, seção 43) só aparece como literal em duas rotinas do `tectoy`: `0x16012C80` (fábrica genérica de widgets por tipo, com seis chamadores: `0x1600FED8`, `0x16010B40`, `0x16011998`, `0x16013010`, `0x16013578`, `0x1603679C`; o construtor de diálogo `0x16041C40` chega a ela por `0x16011998`) e **`0x160213D0`**, que cria o palco: tem um único chamador, `0x16021150`, e este tem quatro chamadores (`0x1604ECA0`, `0x16057714`, **`0x1606B1A4`**, `0x1606E2A8`). Nenhuma dessas rotinas executa no boot nem na cadeia do `0x7B03` (`HITPC`).
+- `0x160213D0` grava em `[app+0x1E8]` o ponteiro `0x16020BDC`, e `0x16020BDC` é a rotina de **pintura de formulário**: pede um objeto ao formulário (`vtbl[3]`), configura uma superfície 640x480, e chama o gancho `[app+0x1E8]` (contexto `[app+0x1EC]`) antes de terminar. Outras rotinas gravam outros ganchos em `+0x1E8` (`0x1606321C` grava `0x1606B1A4`; `0x1601DD30` também; mais dez em `0x1605C1C4`, `0x1605C86C`, `0x1605D0E4`, `0x1605E77C`, `0x1605E830`, `0x1605F558`, `0x16060838`, ...), o que sugere uma máquina de estados de telas em que cada passo instala o gancho da próxima.
+- Nenhuma das rotinas de passo (`0x1606321C`, `0x1601DD30`) nem `0x16020BDC` tem chamador estático nem ponteiro em palavra: são chamadas por ponteiro montado em tempo de execução (`ldr`+`add pc`), pelos manipuladores de eventos do applet, e o gatilho é o evento de pintura do formulário raiz, que a seção 43 já apontava como faltando.
+- Experimento (`ZWHEEL_LLE_PAINT=0xINSTALADOR`, `0` = nenhum): chamar `0x16020BDC(app, RootForm, 0, 0)` à mão falha em `0x16020C34` (`[sp+0x24]=0`: o `RootForm` não devolve o objeto que a rotina espera no `vtbl[3]`), e o instalador `0x1606321C(app)` falha antes de gravar o gancho (`[+0x1E8]=0x27E4`, lixo). Os argumentos de `0x16020BDC` (o `r1` não é o `RootForm`) e o estado exigido por `0x1606321C` ainda são desconhecidos.
+- Próximo passo concreto: descobrir qual objeto o `0x16020BDC` recebe em `r1` nas chamadas reais (ele é chamado dentro do `HandleEvent` de pintura) olhando o chamador dinâmico de `vtbl`, e qual evento/estado o `0x1606321C` espera em `app+0x210..0x214`.
+
+## 135. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
