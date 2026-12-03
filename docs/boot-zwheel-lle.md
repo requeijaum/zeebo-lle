@@ -1054,7 +1054,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Corrige a expectativa das seções 135/136 sobre os retornos: nada que o `tectoy` registra no boot (um `Resume`, dois `SetTimerEx` do firmware com `ms=0`) aponta para uma rotina de cena.
 - Efeito prático: a máquina de cenas só pode ser iniciada por eventos ainda não enviados (o diálogo `0x5EE` depende de `0x7B03`; o resto não tem gatilho conhecido). Voltar ao `HandleEvent` do applet e listar **todos** os `case` com os ramos que chamam rotinas de cena é o próximo passo concreto.
 
-## 138. Próximos passos naturais
+## 138. Raízes estáticas do palco 3D: 13 funções sem chamador, só uma executa (e é genérica)
+
+- Subindo pelas arestas `bl` e pelos ponteiros montados com `ldr`+`add pc` a partir de `0x160213D0` (criador do palco), o grafo tem 157 funções e **13 raízes** (sem aresta de entrada): `0x1600100C`, `0x160014AC`, `0x1602E610`, `0x1605548C`, `0x160559FC`, `0x16055F64`, `0x16056BAC`, `0x1605C24C`, `0x1605E5F0`, `0x1605F92C`, `0x160632A8`, `0x1607EB74`, `0x16083580`. Nenhuma tem ponteiro em palavra de dados do módulo: são métodos de objetos chamados por `vtbl` ou retornos entregues ao firmware.
+- `HITPC` nas 13 no boot: só `0x1600100C` executa, em quantidade (centenas de vezes, `r0=0x0102FA3E`, `r1=0x2F002000`): é uma rotina genérica de criação de instância usada por todo o aplicativo (`r0` é o `CLSID`), e não o gatilho. As outras 12 não rodam.
+- Eventos do `HandleEvent` (`0x1606B3F4`) cobertos: `0, 1, 2, 3, 8, 0x110, 0x400` (subcasos `wp` `1..5`, `0xA`), `0x7000` e a faixa `0x7B02..0x7B0E`. Enviei `0x400` com `wp` `1..5` e `0x7000` com `wp` `1, 2, 5`: `rc=1` para `0x400` (exceto `wp=3`, `rc=0`), `rc=0` para `0x7000`, e nenhuma das 21 rotinas de cena (seção 136) nem os destinos `0x160728B8`, `0x1606D9F8`, `0x1606DA94`, `0x16043DF0`, `0x1607AC94`, `0x1601ABB0` roda além dos desvios que o boot já faz (o `0x16043DF0` é o `DBGPRINTF`).
+- Conclusão: as 12 raízes são **métodos de objetos** (widgets/formulários do próprio fluxo de telas), chamados por `vtbl` depois que o primeiro formulário do menu existir; o primeiro elo da cadeia não está no `tectoy.mod`, e sim no firmware: o formulário raiz (`[applet+0x24]`, classe `0x01028E47`) precisa chamar um método do objeto de tela via `vtbl` ao ficar visível (evento de ativação/pintura). Esse é o gatilho que a bancada ainda não reproduz (seção 43).
+- Aviso de uso: `ZWHEEL_LLE_HITPC_ALL=1` com uma rotina quente imprime milhares de linhas; usar sem `ALL` (só a primeira) e filtrar com `head`.
+
+## 139. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
