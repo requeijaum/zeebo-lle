@@ -1062,7 +1062,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Conclusão: as 12 raízes são **métodos de objetos** (widgets/formulários do próprio fluxo de telas), chamados por `vtbl` depois que o primeiro formulário do menu existir; o primeiro elo da cadeia não está no `tectoy.mod`, e sim no firmware: o formulário raiz (`[applet+0x24]`, classe `0x01028E47`) precisa chamar um método do objeto de tela via `vtbl` ao ficar visível (evento de ativação/pintura). Esse é o gatilho que a bancada ainda não reproduz (seção 43).
 - Aviso de uso: `ZWHEEL_LLE_HITPC_ALL=1` com uma rotina quente imprime milhares de linhas; usar sem `ALL` (só a primeira) e filtrar com `head`.
 
-## 139. Próximos passos naturais
+## 139. O RootForm não expõe o gatilho pelos métodos de `vtbl`
+
+- A tabela do `RootForm` `0x30040BF0` é uma cópia na heap (`0x30040CC4`), criada pelo firmware: `[0]=0x104263A5`, `[1]=0x1042927D`, `[2]=0x10429261`, `[3]=0x104269DF` (`HandleEvent`), `[4]=0x10426B21`, `[5]=0x10428FF1`, `[6]=0x10429295`, `[7]=0x10428C79`, `[8]=0x104295D5`, `[9]=0x10428C3F` (APPS, Thumb). `[4]` reinicia o iterador de filhos, `[6]` e `[7]` percorrem a lista de filhos (`[+0x7C]`, `vtbl[5]`), `[9]` copia o retângulo `[+0x74..+0x7B]`.
+- `ZWHEEL_LLE_ROOT_SLOT=N[,a1[,a2[,a3]]]` (novo) chama `vtbl[N](root, a1, a2, a3)` depois do boot. Medido com `N = 4..9` e argumentos zero: `rc` `0x30040BF0`, `0x0E`, `0`, `0x300FD688`, `0x0E`, `0x30040BF0`; desenhos `+18/+18/+9/+18/+18/+18`; **nenhuma** das 12 raízes de cena (seção 138) nem `0x160213D0` executa.
+- Portanto o gatilho não é um método do `RootForm` chamado sem argumentos. Falta o evento que o próprio `tectoy` espera para trocar de tela, e o único caminho de tela confirmado que depende de estado externo é a mensagem `0x5EC` ("There are no games in your library"): ela **não** aparece no boot, o que indica que o fluxo ainda não chegou à consulta da biblioteca de jogos. A próxima frente é achar essa consulta (a classe de biblioteca que o `tectoy` cria antes de montar o menu) e ver por que não é alcançada.
+
+## 140. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

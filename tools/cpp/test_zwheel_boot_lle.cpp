@@ -3339,6 +3339,20 @@ int main() {
             // ZWHEEL_LLE_KEY_ROOT=1: entrega EVT_KEY (0x100) AVK 0xE000..0xE020 ao RootForm (0x01028E51) pelo
             // HandleEvent (slot 3 da vtable do form) e mostra rc, draws e se o framebuffer mudou. O BREW entrega
             // a tecla primeiro aos tratadores de widget e so depois ao applet.
+            if (const char* rs = std::getenv("ZWHEEL_LLE_ROOT_SLOT")) {   // ZWHEEL_LLE_ROOT_SLOT=N[,a1[,a2[,a3]]]: chama vtbl[N] do RootForm [applet+0x24] com (root, a1, a2, a3)
+                u32 root = 0, vt = 0, fn = 0;
+                uc_mem_read(uc, h.p_applet + 0x24u, &root, 4);
+                uc_mem_read(uc, root, &vt, 4);
+                u32 v[4] = {0, 0, 0, 0};
+                char* e = nullptr;
+                v[0] = static_cast<u32>(std::strtoul(rs, &e, 0));
+                for (int k = 1; k < 4 && e && *e == ','; ++k) v[k] = static_cast<u32>(std::strtoul(e + 1, &e, 0));
+                uc_mem_read(uc, vt + 4u * v[0], &fn, 4);
+                const int b5 = h.draws;
+                const u32 rc10 = call_guest(&h, fn, root, v[1], v[2], v[3]);
+                pump();
+                std::printf("    [root-slot] vtbl[%u]=0x%08x(root=0x%08x, 0x%x, 0x%x, 0x%x) rc=0x%08x draws+%d\n", v[0], fn, root, v[1], v[2], v[3], rc10, h.draws - b5);
+            }
             if (const char* pt = std::getenv("ZWHEEL_LLE_PAINT")) {   // ZWHEEL_LLE_PAINT=0xINSTALADOR (0 = nenhum): chama 0x16020BDC (pintura do formulario) com o RootForm
                 const u32 inst = static_cast<u32>(std::strtoul(pt, nullptr, 0));
                 u32 root = 0;
