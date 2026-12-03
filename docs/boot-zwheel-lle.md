@@ -987,7 +987,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Em nenhum caso o destrutor `0x160419C4` executa nem `[pApplet+0x33EC]` muda. Então "aceitar" não destrói o diálogo na bancada: ou a destruição é adiada para um evento que o harness não entrega, ou ela é feita pelo applet em outro momento (como a substituição por um novo `0x7B03`/`0x7B04`, seções 121 e 122, que foi o único fechamento observado).
 - O código de tecla do botão "1" do aparelho continua desconhecido; com `[dlg+0x28]=0` (o valor natural) só o CLR é aceito.
 
-## 129. Próximos passos naturais
+## 129. O botão "1" é `AVK_GP_1` (Guia do Desenvolvedor Zeebo 0.97 + tabela do firmware)
+
+- Fonte local autorizada (`docs/remote/ZeeboDeveloperGuide0.97.pdf`, seções 4 e 6.3/6.4): os botões 1 a 4 do controle são `AEEUID_HIDJoystick_Button_1..4`, mapeados para **`AVK_GP_1..4`**; o botão 1 é o "enter/confirmar" da interface, o 2 é "voltar", o 3 é "informações" e o 4 depende da tela. `Start` = `AVK_SELECT`, `Back` = `AVK_CLR`, direcional = setas, polegares = `AVK_SOFT1/2`, ombros = `AVK_GP_5/6/SL/SR`. O guia diz que os botões chegam por `IHIDDevice_RegisterForButtonEvent`/`GetNextButtonEvent` e que o SDK traz um remapeamento (`AEEHIDButtons.c`) para o código de tecla.
+- O `tectoy` **não** registra eventos de botão: só há duas chamadas à criação de sinal (`0x1602FC30`, em `0x16084AF8` e `0x16086624`): a conexão do HID e o eixo do dispositivo (seções 99 e 103). Os botões chegam então como `EVT_KEY` do sistema, pelo caminho de teclado.
+- Códigos: no `APPS.bin` há uma tabela `{0xE063, 0xE064, 0xE065, 0xE066, ptr, ptr, ...}` em `0x1071C7A4` (quatro códigos consecutivos seguidos de ponteiros); o encaixe com os quatro botões é **inferência** (não vi a função que a lê), assim `AVK_GP_1 = 0xE063` seria a tecla do "1". Outras palavras `0xE064/0xE065` aparecem em código (`0x103589B8`, `0x10426904`, `0x1057BCAC`, ...).
+- Medido (diálogo do `0x7B03` real, `ZWHEEL_LLE_OEM_KEYS_ROOT=0xE063..0xE066`, `ZWHEEL_LLE_OEM_KEYS_ROOT_EVT=0x100|0x101|0x102`): nenhuma combinação chega ao diálogo nem o fecha; só `0xE030` com `EVT_KEY` (`0x100`) é aceita (`rc=1`). Então a tecla do "1" não é tratada por este formulário do jeito que a bancada entrega, ou o diálogo só a reconhece depois de ter `[dlg+0x28]` ajustado (valor `0` aqui, seção 128), que o construtor `0x16041C40` deveria definir a partir do recurso `0x5EE` e não define na bancada.
+- Novas variáveis: `ZWHEEL_LLE_OEM_KEYS_ROOT_EVT`; `[oem-keys]` agora imprime os 0x60 bytes do diálogo.
+
+## 130. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

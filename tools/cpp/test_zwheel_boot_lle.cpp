@@ -3454,6 +3454,13 @@ int main() {
                             uc_mem_read(uc, h.p_applet + 0x33ECu, &dlg, 4);
                             if (dlg) uc_mem_read(uc, dlg, dw, sizeof(dw));
                             std::printf("    [oem-keys] dialogo=0x%08x tratador=0x%08x ctx=0x%08x\n", dlg, dw[3], dw[4]);
+                            if (dlg) {
+                                u32 df[24] = {0};
+                                uc_mem_read(uc, dlg, df, sizeof(df));
+                                std::printf("    [oem-keys] dialogo+0x00..0x5C:");
+                                for (u32 v : df) std::printf(" %08x", v);
+                                std::printf("\n");
+                            }
                             if (const char* oc = std::getenv("ZWHEEL_LLE_OEM_CMDS")) {   // "0x506A,0x506B": EVT_COMMAND (0x800) com cada wp, dwp 0 e 1
                                 for (const char* q = oc; *q && dlg;) {
                                     char* en = nullptr;
@@ -3487,7 +3494,8 @@ int main() {
                                     if (e2 == q) break;
                                     q = (*e2 == ',') ? e2 + 1 : e2;
                                     std::printf("    [oem-root] --- AVK 0x%04x\n", kk);
-                                    const u32 rc7 = call_guest(&h, rhe, root, 0x100u, kk, 0);
+                                    const char* re = std::getenv("ZWHEEL_LLE_OEM_KEYS_ROOT_EVT");   // evento (0x100 EVT_KEY, 0x101 EVT_KEY_PRESS, 0x102 EVT_KEY_RELEASE)
+                                    const u32 rc7 = call_guest(&h, rhe, root, re ? static_cast<u32>(std::strtoul(re, nullptr, 0)) : 0x100u, kk, 0);
                                     pump();
                                     u32 now = 0;
                                     uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);
