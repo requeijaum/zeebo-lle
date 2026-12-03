@@ -1046,7 +1046,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Hipótese (não verificada): a entrada é uma rotina de cena iniciada por um **temporizador ou retorno de `AEECallback`** registrado pelo próprio fluxo da animação de abertura (por isso `app+0x1C0` é um `AEECallback`), e depende de uma etapa de carga (bitmaps do roller) que a bancada não completa.
 - Próximo passo: listar os registros de `ISHELL_SetTimer`/`AEECallback` feitos pelo `tectoy` no boot (endereços de retorno em `[timer]`) e ver qual deles aponta para uma rotina de cena; o `[timer-cb]` do harness já registra os endereços.
 
-## 137. Próximos passos naturais
+## 137. O retorno de `ISHELL_Resume` do `tectoy` não inicia cenas: é a checagem de SIM
+
+- O único retorno que o `tectoy` registra no boot é `ISHELL_Resume` com `fn=0x16001750(app)` (`[Resume] cb=0x30027efc ... lr=0x16001644`): chama `[app+0x24]->vtbl[6](form, 1)` e salta para `0x16072464(app)`, que executa (`HITPC`).
+- `0x16072464` chama `0x16068544(app)`, que cria a classe `AEECLSID_LCT_SIMCARD` (`0x01006C01`, nome em texto na string de erro `ERROR: Unable to create instance of AEECLSID_LCT_SIMCARD`, `tectoymain.c`) e chama `vtbl[3]` dela com um ponteiro de função do próprio `tectoy` (`0x16073B18`, é código, não string) e `app`: se devolve `0` o resultado é `0x28`; se não devolve, imprime `ERROR: Failed SIM Validity Check` e devolve `1`; se a criação falha, devolve `0x27`.
+- O tratador `0x16072464` age assim: `0x28` → não faz nada (é o que acontece no boot: a bancada passa pela checagem); `0x27` → `0x1600F7B4(app)`; `1` → `0x1607157C(app)` (caminho de erro: "falha de SIM"). Ou seja, **não** é a entrada da sequência de cenas e não é onde se decide mostrar o menu. Interpretação (inferência pelas strings e pela ordem das chamadas): `0x28` equivale a "SIM válido".
+- Corrige a expectativa das seções 135/136 sobre os retornos: nada que o `tectoy` registra no boot (um `Resume`, dois `SetTimerEx` do firmware com `ms=0`) aponta para uma rotina de cena.
+- Efeito prático: a máquina de cenas só pode ser iniciada por eventos ainda não enviados (o diálogo `0x5EE` depende de `0x7B03`; o resto não tem gatilho conhecido). Voltar ao `HandleEvent` do applet e listar **todos** os `case` com os ramos que chamam rotinas de cena é o próximo passo concreto.
+
+## 138. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
