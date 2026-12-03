@@ -3508,7 +3508,9 @@ int main() {
                                     pump();
                                     u32 now = 0;
                                     uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);
-                                    std::printf("    [oem-root] rc=%u dialogo=0x%08x\n", rc7, now);
+                                    u32 st = 0;
+                                    uc_mem_read(uc, h.p_applet + 0x3610u, &st, 4);
+                                    std::printf("    [oem-root] rc=%u dialogo=0x%08x app+0x3610=0x%08x draws=%d\n", rc7, now, st, h.draws);
                                 }
                             }
                             if (const char* ko = std::getenv("ZWHEEL_LLE_OEM_KEYS_OBJ")) {   // "0xOBJ:0xKEY,0xKEY": so esse objeto (HandleEvent = vtbl[3])

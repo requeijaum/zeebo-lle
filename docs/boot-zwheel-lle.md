@@ -1010,7 +1010,12 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_OEM_NOTIFY=0xFN` chama `fn(dlg)` (ex.: `0x10426D3F`) com o diálogo real: devolve `dlg`, sem desenhar nem destruir.
 - Consequência: a confirmação com "1" (`AVK_GP_1`) provavelmente não **fecha** o `0x5EE` por si; ela deve alimentar o estado do applet (`app+0x3610`, os bits de `0x7B02`, seção 83) para a tela seguinte. É o que falta testar: entregar `AVK_GP_1` pelo formulário raiz depois de configurar `[dlg+0x28]` pela propriedade `0x512F` (`EVT 0x801`) e conferir `app+0x3610`.
 
-## 132. Próximos passos naturais
+## 132. Medido: `AVK_GP_1` aceito pelo diálogo não muda o estado do applet
+
+- Com `ZWHEEL_LLE_OEM_DLG_KEY=0xE063` (equivale a gravar a propriedade `0x512F`) e `ZWHEEL_LLE_OEM_KEYS_ROOT=0xE063` na cadeia do `0x7B03` real: a tecla chega ao tratador de diálogo do firmware (`0x10426558`, `rc=1`), o diálogo continua `0x301B6F08` e `app+0x3610` fica `0x46400000` (o mesmo valor visto depois do CLR na seção 81), sem desenho novo no momento da tecla. `[oem-root]` agora imprime `app+0x3610` e o total de desenhos.
+- Ou seja, aceitar a tecla não basta: o "continuar" da tela depende de outra peça que não localizei (o retorno do `0x10426D3F` que o diálogo registra, ou o tratador do botão filho). O código-chave seguinte a ler é `0x10426D3E` (registro de retorno do diálogo) e o que o `0x10426558` chama em `dlg->vtbl[3]`.
+
+## 133. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
