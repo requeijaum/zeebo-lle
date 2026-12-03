@@ -1030,7 +1030,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Experimento (`ZWHEEL_LLE_PAINT=0xINSTALADOR`, `0` = nenhum): chamar `0x16020BDC(app, RootForm, 0, 0)` à mão falha em `0x16020C34` (`[sp+0x24]=0`: o `RootForm` não devolve o objeto que a rotina espera no `vtbl[3]`), e o instalador `0x1606321C(app)` falha antes de gravar o gancho (`[+0x1E8]=0x27E4`, lixo). Os argumentos de `0x16020BDC` (o `r1` não é o `RootForm`) e o estado exigido por `0x1606321C` ainda são desconhecidos.
 - Próximo passo concreto: descobrir qual objeto o `0x16020BDC` recebe em `r1` nas chamadas reais (ele é chamado dentro do `HandleEvent` de pintura) olhando o chamador dinâmico de `vtbl`, e qual evento/estado o `0x1606321C` espera em `app+0x210..0x214`.
 
-## 135. Próximos passos naturais
+## 135. A pintura de formulário (`0x16020BDC`) agora roda até chamar o gancho; o canvas do firmware devolve o `IBitmap` em `r0`
+
+- `0x16020BDC(app, r1, ...)` recebe em `r1` o **canvas** `0x01028E13` (seção 45), não o `RootForm`: ele chama `canvas->vtbl[3]` (que faz `*out = display->vtbl[15]()`, método **sem argumento que devolve o `IBitmap` em `r0`**), depois `IBitmap::GetInfo` (`vtbl[12]`, 12 bytes), cria um bitmap compatível (`vtbl[13]`) e blita (640x480, `0x1E0`/`0x280`) antes de chamar o gancho `[app+0x1E8]` e liberar.
+- O harness tratava o slot cru 15 do `IDisplay` (slot 16 após o deslocamento) só como `GetDeviceBitmap(this, &pBmp)` (saída por ponteiro) e devolvia `0`; com `r1` igual ao ponteiro do trampolim (o canvas chama por `blx r1` sem preparar `r1`), escrevia no trampolim e `*out` ficava `0`. Agora, se `r1` cai em código ou na região de trampolins (`0x2F000000..0x2F0FFFFF`), devolve o `IBitmap` em `r0`. Efeito no gate padrão: `PASS draws=1576 timers=197 textos=24 eventos=57` (eram `1574`; o `check-fast` continua verde).
+- `ZWHEEL_LLE_PAINT_DISP=canvas` entrega o canvas a `0x16020BDC`: a rotina passa de `0x16020C34` até a chamada do gancho (`pc=0x16020CE8`, `[app+0x1E8]=0x27E4`, lixo), onde para. Falta um gancho válido em `[app+0x1E8]` e um passo que o instale: `0x1606321C(app)` falha em `0x16063250` ao chamar `vtbl[6]` de um objeto de `app` (`[r4+...]`) que está com lixo (`0x2590`), ou seja, depende de estado de `app` (objetos em `app+0x210`/`+0x214`) que só existe depois de uma etapa anterior da máquina de estados.
+- Próximo passo: achar quem preenche `app+0x210`/`+0x214` e `app+0x1E8` em um boot real (varrer escritas com `ZWHEEL_LLE_WATCH` nessas posições e ver qual etapa as grava), e que evento do applet a dispara.
+
+## 136. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

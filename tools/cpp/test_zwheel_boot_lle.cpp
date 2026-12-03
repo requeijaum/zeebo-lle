@@ -1870,6 +1870,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 break;
             }
             if (slot == 16) {   // devolve o bitmap do dispositivo (IBitmap do harness)
+                if ((r1 >= 0x10000000u && r1 < 0x20000000u) || (r1 >= 0x2f000000u && r1 < 0x2f100000u)) {   // (r1 = o proprio ponteiro do trampolim) o canvas do firmware (0x01028E13, slot 3) chama sem argumento e espera o IBitmap em r0
+                    out = IBMP_OBJ;
+                    break;
+                }
                 if (r1) poke(r1, IBMP_OBJ);
                 out = 0;
                 break;
@@ -3347,7 +3351,12 @@ int main() {
                     std::printf("    [paint] instalador 0x%08x rc=0x%08x gancho [+0x1E8]=0x%08x [+0x1EC]=0x%08x\n", inst, r0, hook, hctx);
                 }
                 const int b4 = h.draws;
-                const u32 rc9 = call_guest(&h, 0x16020bdcu, h.p_applet, root, 0, 0);
+                const u32 rc9 = call_guest(&h, 0x16020bdcu, h.p_applet, [&]() -> u32 {   // r1: ZWHEEL_LLE_PAINT_DISP=1 -> IDisplay, =canvas -> primeiro 0x01028E13 criado; senao o RootForm
+                    const char* pd = std::getenv("ZWHEEL_LLE_PAINT_DISP");
+                    if (!pd) return root;
+                    if (pd[0] == 'c') { for (const auto& c : h.created) if (c.clsid == 0x01028e13u && c.obj) return c.obj; }
+                    return IDISP_OBJ;
+                }(), 0, 0);
                 pump();
                 u32 hook2 = 0;
                 uc_mem_read(uc, h.p_applet + 0x1e8u, &hook2, 4);
