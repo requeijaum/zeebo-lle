@@ -3325,7 +3325,11 @@ int main() {
                     const int before = h.draws;
                     const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, ev, wp, 0);
                     pump();
-                    std::printf("    [extra-event] evt=0x%x wp=%u rc=%u draws+%d\n", ev, wp, rc, h.draws - before);
+                    {
+                    u32 st3610 = 0;
+                    uc_mem_read(uc, h.p_applet + 0x3610u, &st3610, 4);
+                    std::printf("    [extra-event] evt=0x%x wp=%u rc=%u draws+%d app+0x3610=0x%08x timers=%zu\n", ev, wp, rc, h.draws - before, st3610, h.timers.size());
+                }
                 }
             }
             // ZWHEEL_LLE_KEY_ROOT=1: entrega EVT_KEY (0x100) AVK 0xE000..0xE020 ao RootForm (0x01028E51) pelo
@@ -3485,7 +3489,17 @@ int main() {
                             if (const char* nf = std::getenv("ZWHEEL_LLE_OEM_NOTIFY"); nf && dlg) {   // chama o callback de notificacao do botao registrado pelo dialogo (0x10426D3F(dlg))
                                 const u32 fn = static_cast<u32>(std::strtoul(nf, nullptr, 0));
                                 const int b3 = h.draws;
-                                const u32 rc8 = call_guest(&h, fn, dlg, 0, 0, 0);
+                                u32 fl64 = 0;
+                                uc_mem_read(uc, dlg + 0x64u, &fl64, 4);
+                                if (const char* sf2 = std::getenv("ZWHEEL_LLE_OEM_NOTIFY_FL")) {   // liga bits em [dlg+0x64]
+                                    fl64 |= static_cast<u32>(std::strtoul(sf2, nullptr, 0));
+                                    uc_mem_write(uc, dlg + 0x64u, &fl64, 4);
+                                }
+                                std::printf("    [oem-notify] [dlg+0x64]=0x%08x\n", fl64);
+                                const u32 nb = alloc_heap(&h, 32u);
+                                const u32 nt[8] = {0x2000u, 0, 0, 0x40u, 0, 0, 0, 0};   // notificacao 0x2000 com bit 6 em [+0xC]
+                                uc_mem_write(uc, nb, nt, sizeof(nt));
+                                const u32 rc8 = call_guest(&h, fn, dlg, nb, 0, 0);
                                 pump();
                                 u32 now = 0;
                                 uc_mem_read(uc, h.p_applet + 0x33ECu, &now, 4);

@@ -1015,7 +1015,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com `ZWHEEL_LLE_OEM_DLG_KEY=0xE063` (equivale a gravar a propriedade `0x512F`) e `ZWHEEL_LLE_OEM_KEYS_ROOT=0xE063` na cadeia do `0x7B03` real: a tecla chega ao tratador de diálogo do firmware (`0x10426558`, `rc=1`), o diálogo continua `0x301B6F08` e `app+0x3610` fica `0x46400000` (o mesmo valor visto depois do CLR na seção 81), sem desenho novo no momento da tecla. `[oem-root]` agora imprime `app+0x3610` e o total de desenhos.
 - Ou seja, aceitar a tecla não basta: o "continuar" da tela depende de outra peça que não localizei (o retorno do `0x10426D3F` que o diálogo registra, ou o tratador do botão filho). O código-chave seguinte a ler é `0x10426D3E` (registro de retorno do diálogo) e o que o `0x10426558` chama em `dlg->vtbl[3]`.
 
-## 133. Próximos passos naturais
+## 133. `0xE063` é a única tecla de confirmação tratada, mas só pelo firmware
+
+- `ZWHEEL_LLE_EXTRA_EVENTS="0x100:57443"` (`57443 = 0xE063`, o `AVK_GP_1` provável) no boot com `VCLOCK` de 1000 a 7000: `[extra-event] evt=0x100 wp=57443 rc=1`, enquanto `0xE064` e `0xE035` dão `rc=0`. É a primeira tecla de confirmação que o applet "trata" na bancada; confirma a tabela `0xE063..0xE066` da seção 129 para o botão 1.
+- Mas a cobertura do `tectoy.mod` (`ZWHEEL_LLE_COV=0x16000000:0x16091000`, 9704 PCs) é **idêntica** com e sem a tecla, `app+0x3610` fica `0x46400000` e os timers não mudam: o `rc=1` vem do formulário raiz do firmware (`HandleEvent` do applet repassa o evento a `[applet+0x24]` antes de tratar), não de código do `tectoy`. A confirmação do "1" é, portanto, consumida pelo toolkit de formulários e não chega à lógica da Z-Wheel nesta bancada.
+- Corrige a tabela de teclas de confirmação da wiki (12-01): lá `0xE064` foi tratado como "tecla de confirmar"; o certo é `0xE063` (botão 1) e `0xE064` (botão 2, voltar) pela tabela do firmware.
+- `[extra-event]` agora imprime `app+0x3610` e o número de timers.
+
+## 134. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
