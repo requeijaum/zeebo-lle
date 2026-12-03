@@ -995,7 +995,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Medido (diálogo do `0x7B03` real, `ZWHEEL_LLE_OEM_KEYS_ROOT=0xE063..0xE066`, `ZWHEEL_LLE_OEM_KEYS_ROOT_EVT=0x100|0x101|0x102`): nenhuma combinação chega ao diálogo nem o fecha; só `0xE030` com `EVT_KEY` (`0x100`) é aceita (`rc=1`). Então a tecla do "1" não é tratada por este formulário do jeito que a bancada entrega, ou o diálogo só a reconhece depois de ter `[dlg+0x28]` ajustado (valor `0` aqui, seção 128), que o construtor `0x16041C40` deveria definir a partir do recurso `0x5EE` e não define na bancada.
 - Novas variáveis: `ZWHEEL_LLE_OEM_KEYS_ROOT_EVT`; `[oem-keys]` agora imprime os 0x60 bytes do diálogo.
 
-## 130. Próximos passos naturais
+## 130. Mapa do `EVT_APP_START` do `tectoy` e o que a cadeia real do Z-Pad não dispara
+
+- `HandleEvent` do applet (`0x1606B3F4`): primeiro repassa o evento ao formulário raiz (`[applet+0x24]`, `vtbl[3]`) e só trata ele mesmo se o formulário devolver 0; o `switch` do applet cobre `0..3`, `8`, `0x110`, `0x400`, `0x7000`, `0x7B02..0x7B04`, `0x7B0A/B/E` e **não** trata `EVT_KEY` (`0x100`): teclas só chegam à interface pelos formulários.
+- `EVT_APP_START` (`0`) executa `0x1607185C(applet, 0)`: `0x1606C330` (pré-condição), `0x1606D074`, `0x16027FC4`, cria a classe `0x01006C02` em `applet+0x3580` (sucesso, `r5=0`, ramo `0x160718FC` → `0x160716E4`), consulta `0x160777A0` (`0` no boot: ramo sem argumento de lançamento, `0x16071968`), chama `0x1606DEFC` (que cria o objeto principal por `0x16001910(applet+0x2C, applet, [+0x20], [+0x24])`, aloca `0x34` bytes e usa o arquivo de `tectoymain.c`, e devolve sucesso) e termina em `0x16071BBC`. `EVT_APP_RESUME` (`3`) roda `0x1606B588`: `rc=1`, `draws+43`, sem tocar na região de montagem do menu (`tectoy+0x22D00..0x23500`, cobertura 0).
+- Com a cadeia real completa (monitor OEM com `0x7B03` + dispositivo aberto por `HID_EVENT=0` + analógico, seções 114 e 115) nenhum dos pontos que levariam ao menu/palco executa: `0x16064A70`, `0x16064E20` e os chamadores de `0x16064A70` seguem sem rodar; roda só `0x160652FC` (construtor do controlador de UI) e o formulário `0x5EE`.
+- Interpretação (hipótese): a tela do `0x5EE` é um passo intermediário e o menu principal depende de um evento/estado posterior ao "pressione 1" (a tecla do botão 1 é `AVK_GP_1`, seção 129); sem o código do tratador de tecla do diálogo de firmware não reproduzi essa transição.
+- Corrige a seção 108/109 em um ponto: `0x16087528` é o tratamento de **remoção** de dispositivo (libera os objetos em `+0x2C`, `+0x30`, `+0x10` da entrada), não "conexão"; a conexão é `0x16084A10`. Com `HID_EVENT=1` o harness dispara o ramo de remoção; para conexão use `HID_EVENT=0`.
+
+## 131. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
