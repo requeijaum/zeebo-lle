@@ -1119,7 +1119,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - `ZWHEEL_LLE_DRAW_SWEEP` aceita agora um endereço de heap (>= `0x20000000`) como objeto; no fim da execução `[0x307260D0]` já é 0 (objeto liberado), então não serve como chamada tardia: o desenho precisa ser provocado durante a execução.
 - Próximo passo: descobrir quem deveria pedir o desenho (a raiz agenda via `[raiz-agenda]` e o callback `0x11351759` desenha o formulário, mas o `tectoy` só recebe `Draw` dos widgets que o `RootForm` percorre; verificar se o palco entra na lista de filhos visíveis e se o `Draw` do firmware chega ao callback de `CreateOwnerDrawWidget`).
 
-## 146. Próximos passos naturais
+## 146. O palco 3D desenha: chamando o callback de desenho do `tectoy` saem 742 chamadas GL (64 `glDrawElements`)
+
+- `0x16013010` é `CreateStageWidget`: aloca um bloco de 0x24 bytes `{[0] = 0x1606562C (desenho), [1] = 0x16065998 (destruição), [2] = estado do palco, [3] = largura, [4] = altura}` e o entrega à fábrica `0x16012C80` (widget `0x01028E14` com o `01028E05` interno em `+0x58`). `0x16013280` chama `0x16065B88` (varredura dos itens/ativos) e a criação **tem sucesso** (`0x16012C80` devolve não nulo, `0x16013400`).
+- `0x1606562C(estado, ?, bitmap/display, ?)` é o callback de desenho: se `[estado+0x80] != 0` chama `0x1601F464` -> `0x16066BA4` (desenho do `SpinStage`: `0x1604FC38`) e depois `0x1602F494` (blit); senão só faz o blit do bitmap `[estado+0x78]`. `0x16065998` é o destruidor (libera texturas, `0x160668EC`).
+- Nenhuma passagem do `RootForm` do firmware chama esse callback no harness (pintura nunca chega ao widget), mas chamá-lo à mão funciona: `ZWHEEL_LLE_STAGE_DRAW=0xCB` (`CB` = bloco do callback; aqui `0x30726088`; `ZWHEEL_LLE_STAGE_TICK=N` escolhe o tick, padrão 50) executa `[CB](estado, 0, IBMP_OBJ, 0)` dentro do timer `0x160671E8`. Medido (CLR no boot, `GL_STUB`): `rc=1`, `gl+742`, e os totais passam de 356 para **1098** chamadas, com `glDrawArrays` x8, `glDrawElements` x64, `glVertexPointer` x21, `glColor4x` x16 (nenhuma falha). Pela primeira vez o `tectoy` emite geometria do palco.
+- Consequência: o motivo de o palco não desenhar sozinho está na pintura do firmware (o `0x160671E8` só invalida; o `Draw` do widget interno não é chamado pelo laço de pintura do harness), não no `tectoy` nem em GL.
+- Próximos passos: (1) descobrir por que a raiz não pinta o widget `0x01028E14` (extensão/visibilidade) ou fazer o harness disparar o callback a cada quadro; (2) capturar os argumentos de `glVertexPointer`/`glDrawElements`/`glTexImage2D` para ter a geometria e as texturas do palco; (3) rasterizador mínimo (ES 1.0, só ponto fixo) para ver um quadro real.
+
+## 147. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

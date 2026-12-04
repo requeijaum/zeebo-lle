@@ -1160,6 +1160,45 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         std::printf("    [raiz-agenda] shell=0x%08x fn_slot=0x%08x r1=%u r2(cb)=0x%08x cb+0x10=0x%08x cb+0x14=0x%08x\n", r0, r4v, r1, r2, fnv, usv);
         (void)r3v;
     }
+    if (pc == 0x160671ECu && std::getenv("ZWHEEL_LLE_DRAW_ON_TICK")) {   // timer do palco: na N-esima vez, varre o vtbl do widget com Draw(this, canvas, 0, 0)
+        static int ticks = 0;
+        if (++ticks == std::atoi(std::getenv("ZWHEEL_LLE_DRAW_ON_TICK"))) {
+            u32 w = 0, cv = 0, wvt = 0;
+            uc_mem_read(uc, r0 + 0xcu, &w, 4);
+            for (const auto& c : h->created) if (c.clsid == 0x01028e13u && c.obj && !cv) cv = c.obj;
+            if (w) uc_mem_read(uc, w, &wvt, 4);
+            std::printf("    [draw-tick] widget=0x%08x vt=0x%08x canvas=0x%08x\n", w, wvt, cv);
+            const int g0 = h->gl_calls;
+            for (u32 slot = 4; w && wvt && slot <= 30; ++slot) {
+                u32 fn = 0;
+                if (uc_mem_read(uc, wvt + slot * 4u, &fn, 4) != UC_ERR_OK || fn < 0x10000000u || fn >= 0x20000000u) continue;
+                const int d0 = h->draws, gg = h->gl_calls;
+                const u32 rc = call_guest(h, fn, w, cv, 0, 0);
+                std::printf("    [draw-tick] slot=%2u fn=0x%08x rc=0x%08x draws+%d gl+%d\n", slot, fn, rc, h->draws - d0, h->gl_calls - gg);
+            }
+            std::printf("    [draw-tick] gl total +%d\n", h->gl_calls - g0);
+        }
+    }
+    if (pc == 0x160671ECu && std::getenv("ZWHEEL_LLE_STAGE_DRAW")) {   // ZWHEEL_LLE_STAGE_DRAW=0xCB[:flag]: no tick N (ZWHEEL_LLE_STAGE_TICK, padrao 50) chama o callback de desenho do palco [[CB]+0](estado=[CB+8], 0, IBMP_OBJ, 0); com flag liga [estado+0x80]
+        static int sticks = 0;
+        const int want_tick = std::getenv("ZWHEEL_LLE_STAGE_TICK") ? std::atoi(std::getenv("ZWHEEL_LLE_STAGE_TICK")) : 50;
+        if (++sticks == want_tick) {
+            char* endp = nullptr;
+            const u32 cb = static_cast<u32>(std::strtoul(std::getenv("ZWHEEL_LLE_STAGE_DRAW"), &endp, 0));
+            const bool force = endp && *endp == ':';
+            u32 vt = 0, fn = 0, st = 0;
+            uc_mem_read(uc, cb, &vt, 4);
+            uc_mem_read(uc, cb + 8, &st, 4);
+            fn = vt;   // [CB] ja e o ponteiro da funcao de desenho (0x1606562C)
+            if (force && st) { const u32 one = 1; uc_mem_write(uc, st + 0x80, &one, 4); }
+            std::printf("    [stage-draw] cb=0x%08x fn=0x%08x estado=0x%08x\n", cb, fn, st);
+            if (fn && st) {
+                const int g0 = h->gl_calls, d0 = h->draws;
+                const u32 rc = call_guest(h, fn, st, 0, IBMP_OBJ, 0);
+                std::printf("    [stage-draw] rc=0x%08x gl+%d draws+%d\n", rc, h->gl_calls - g0, h->draws - d0);
+            }
+        }
+    }
     if (pc == 0x1135BF9Au && g_verbose) {   // invalidacao: pai->vtbl[3](pai, widget, &rect, 0)
         u32 r4v = 0;
         uc_reg_read(uc, UC_ARM_REG_R4, &r4v);
