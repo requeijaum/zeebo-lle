@@ -1134,7 +1134,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Formatos das texturas: `GL_ATC_RGB_AMD` (`0x8C92`, 4 bits por pixel: `64x64` = 2048 bytes; os 15 `slidebanner.qxt`) e `GL_ATC_RGBA_EXPLICIT_ALPHA_AMD` (`0x8C93`, 8 bits por pixel, `256x256` = 65536 bytes), mais texturas RGB/RGBA não comprimidas em mipmaps (`0x1907`/`0x1908`, 512, 128 e 16 de lado). ATC é o formato de bloco 4x4 da Qualcomm (parente do S3TC/DXT1 e DXT3): é decodificável por software.
 - Próximo passo: renderizador offline (Python/numpy) que lê o despejo, decodifica ATC, aplica a pilha de matrizes e o `glFrustumx` e rasteriza o quadro do palco em PNG, para ver pela primeira vez uma imagem produzida pelo `tectoy` em LLE.
 
-## 148. Próximos passos naturais
+## 148. Primeiro quadro do palco renderizado a partir do `tectoy` em LLE
+
+- `tools/gl_dump_render.py DIR saida.png --first 356 [--fov 40]` lê o despejo (`ZWHEEL_LLE_GL_DUMP`), decodifica as texturas (ATC RGB/RGBA explícito, RGB/RGBA/RGB565 não comprimidas), reconstrói a pilha de matrizes (`glLoadMatrixx`, `glMultMatrixx`, `glTranslatex`, `glPush/PopMatrix`), usa uma projeção simétrica (os quatro primeiros argumentos de `glFrustumx` chegam 0; `near` e `far` vêm da pilha) e rasteriza triângulos (listas, tiras e leques) com z-buffer e textura com perspectiva correta, em 640x480. Sem stencil, iluminação nem mistura (alfa < 0,5 é descartado). Requer `numpy` e `Pillow`.
+- Resultado (CLR no boot, `GL_STUB`, `STAGE_DRAW`, 72 desenhos, 25 texturas): um quadro reconhecível do palco da Z-Wheel, com o cilindro do teto, o painel do slide com borda cinza e, na textura ATC do slide, o texto em português "A rede Zeebo Net, a Loja On Line e o Navegador de Internet foram descontinuados", a plaquinha laranja "Obrigado" e o piso elíptico com foco de luz. Este é o primeiro quadro produzido pelo código do `tectoy` executado em LLE (a imagem usa arte proprietária e fica fora do git: `/tmp/zwheel_stage_frame.png`).
+- Defeitos conhecidos do protótipo: bordas irregulares e buracos no cilindro (sem stencil/mistura; ordem de desenho de transparências), FOV adivinhado (os argumentos de `glFrustumx` se perdem), sem iluminação (`glMaterialxv`/normais), sem mipmaps nem filtragem, e a decodificação ATC assume a paleta 5/8 e 3/8 do modo sem o bit 15.
+- Próximos passos: (1) achar os argumentos reais de `glFrustumx` (`0x160861F0`) para fixar o FOV; (2) implementar stencil e mistura (`glBlendFunc` x7, `glStencilFunc` x2); (3) levar o rasterizador para dentro do harness (ou para o `zeebx`/núcleo) e disparar o callback do palco a cada quadro.
+
+## 149. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
