@@ -84,7 +84,11 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--fov", type=float, default=40.0)
     ap.add_argument("--first", type=int, default=0, help="primeiro evento do quadro a desenhar (apos as texturas)")
+    ap.add_argument("--frame", type=int, default=-1, help="desenha so o quadro K (quadros delimitados por glClear; 0 = primeiro)")
+    ap.add_argument("--vp", default="640x480", help="tamanho do viewport, ex.: 640x330")
     a = ap.parse_args()
+    global W, H
+    W, H = (int(x) for x in a.vp.split('x'))
     ev = [json.loads(l) for l in open(os.path.join(a.dir, "events.jsonl"))]
 
     def blob(i):
@@ -101,8 +105,11 @@ def main():
     fb[..., 3] = 1
     zb = np.full((H, W), 1e30, np.float32)
     ndraw = 0
+    frame = -1
     for e in ev:
         f, p = e["f"], e["a"]
+        if f == "glClear":
+            frame += 1
         if f == "glGenTextures":
             next_id += p[0]
         elif f == "glBindTexture":
@@ -158,11 +165,11 @@ def main():
             tex_on = True
         elif f == "glDisable" and p[0] == 0xDE1:
             tex_on = False
-        elif f == "glClear":
+        elif f == "glClear" and (a.frame < 0 or frame == a.frame):
             fb[...] = 0
             fb[..., 3] = 1
             zb[...] = 1e30
-        elif f in ("glDrawElements", "glDrawArrays") and "v" in e and e["n"] >= a.first:
+        elif f in ("glDrawElements", "glDrawArrays") and "v" in e and e["n"] >= a.first and (a.frame < 0 or frame == a.frame):
             v = e["v"]
             vb = blob(v["blob"])
             if v["type"] == 0x140C:

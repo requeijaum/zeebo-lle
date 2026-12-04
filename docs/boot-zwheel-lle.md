@@ -1149,7 +1149,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Gate padrão e `check-fast` inalterados (a correção só vale com `GL_STUB`).
 - Próximos passos: (1) fixar o `glViewport`/aspecto (640x330) no renderizador; (2) stencil e mistura; (3) esperar alguns segundos de animação e renderizar vários quadros (rotação do carrossel, `slideanim.qxa`); (4) mapear as teclas (esquerda/direita do roller) para navegar pelos slides.
 
-## 150. Próximos passos naturais
+## 150. Fatos do console real (wiki F5-video, `zsdk-src`) aplicados ao GL do harness
+
+- Fonte: dump de hardware real da wiki (`F5-video.md`) e o código recente do `zsdk-src` (só fatos, nada copiado). O ABI legado do GL tem **80 slots sem `this`** (3 + 77 funções) e o EGL **28 slots** (`eglGetProcAddress` = 8, `eglSwapBuffers` = 26): confirma a tabela da seção 144 e o slot 8 do EGL.
+- `glGetString` passa a devolver os valores do console: `GL_VENDOR = QUALCOMM`, `GL_RENDERER = Q3Dimension MSM7500 01.02.37 0 4.0.0`, `GL_VERSION = OpenGL ES 1.0-CM` e as 24 extensões anunciadas (incluindo `GL_ATI_texture_compression_atitc`, o formato das texturas dos slides); `eglQueryString(EGL_EXTENSIONS)` devolve as extensões EGL da Qualcomm (a grafia exata dos tokens é suposição). Com isso o `tectoy` passa a chamar `eglGetProcAddress` para as funções Qualcomm: `eglGetProcAddress` (slot 8) agora devolve NULL (`ZWHEEL_LLE_EGL_OLD8=1` volta ao valor 1, que gera salto para 0); o `tectoy` trata a falha (`eglGetProcAddress('eglGetColorBufferQUALCOMM') failed`) e o resultado é o mesmo: 942 quadros, `gl=699336`.
+- Do `zsdk-src`: o hardware real é ES 1.0 (`GLES11` nulo), logo as funções só-1.1 (`glTexParameteri`, `glTexEnvi`) não fazem nada e o `tectoy` usa as variantes de ponto fixo, o que bate com `glTexParameterx`/`glTexEnvx` no despejo; `GL_MAX_TEXTURE_SIZE` = 1024 e 2 unidades de textura (já respondidos); a profundidade é de 16 bits e o stencil de 0 bits na configuração do homebrew (o `tectoy` usa `glStencilFunc`/`glStencilOp` no espelho do piso, então a configuração do Z-Wheel provavelmente pede stencil).
+- Quadros 0, 5 e 40 renderizados do despejo de 90 mil eventos (`gl_dump_render.py --frame K --vp 640x330`) são **idênticos** (diferença média 0): o carrossel está parado em repouso até chegar uma tecla; o próximo passo é injetar teclas (esquerda/direita) e comparar os quadros. A wiki F4b ganhou a seção do palco 3D.
+
+## 151. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

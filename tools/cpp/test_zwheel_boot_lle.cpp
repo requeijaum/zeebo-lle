@@ -1538,6 +1538,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         ++h->gl_calls;
         { auto& e = h->egl_slot_hits[gslot]; if (!e.first++) e.second = lr; }
         if (gslot == 8 && g_verbose) std::printf("    [egl8] r0=0x%x r1=0x%x r2=0x%x r3=0x%x lr=0x%08x\n", r0, r1, r2, r3, lr);
+        if (gslot == 8 && !std::getenv("ZWHEEL_LLE_EGL_OLD8")) {   // eglGetProcAddress(nome) (wiki F5-video: GetProcAddress=8): sem entradas, devolve NULL (o tectoy trata a falha)
+            finish(0);
+            return;
+        }
         if (gslot == 8 && !std::getenv("ZWHEEL_LLE_NO_EGL_SIZE") && r3 >= 0x10000000u && (r2 == 0x3057u || r2 == 0x3056u)) {   // eglQuerySurface(dpy, surf, EGL_WIDTH/EGL_HEIGHT, &v): 640x480
             const u32 v = r2 == 0x3057u ? 640u : 480u;
             uc_mem_write(uc, r3, &v, 4);
@@ -1547,8 +1551,8 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         if (gslot == 7 && !std::getenv("ZWHEEL_LLE_EGL_OLD7")) {   // eglQueryString(dpy, name): devolve ponteiro de texto (o tectoy chama STRSTR no resultado de EGL_EXTENSIONS 0x3055)
             static u32 s_str = 0;
             if (!s_str) {
-                s_str = alloc_heap(h, 64u);
-                const char txt[] = "";
+                s_str = alloc_heap(h, 512u);
+                const char txt[] = "EGL_QUALCOMM_color_buffer EGL_QUALCOMM_get_color_buffer EGL_EXT_swap_control EGL_QUALCOMM_surface_scale EGL_QUALCOMM_surface_rotate EGL_QUALCOMM_surface_transparency EGL_QUALCOMM_surface_color_key EGL_QUALCOMM_surface_overlay";   // lista da wiki F5-video (nomes exatos dos tokens: suposicao)
                 uc_mem_write(uc, s_str, txt, sizeof(txt));
             }
             finish(s_str);
@@ -1595,8 +1599,14 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             static std::map<u32, u32> strs;
             auto it = strs.find(r1);
             if (it == strs.end()) {
-                const char* txt = r1 == 0x1f00u ? "Zeebo-LLE" : r1 == 0x1f01u ? "Zeebo-LLE GL" : r1 == 0x1f02u ? "OpenGL ES-CM 1.1" : "";
-                const u32 sa = alloc_heap(h, 64u);
+                // Valores do console real (dump de hardware da wiki F5-video): vendor, renderer, versao e extensoes anunciadas.
+                const char* txt = r1 == 0x1f00u ? "QUALCOMM" : r1 == 0x1f01u ? "Q3Dimension MSM7500 01.02.37 0 4.0.0" : r1 == 0x1f02u ? "OpenGL ES 1.0-CM"
+                    : "GL_ARB_texture_env_combine GL_ARB_texture_env_crossbar GL_ARB_texture_env_dot3 GL_ARB_texture_mirrored_repeat GL_ARB_vertex_buffer_object "
+                      "GL_ATI_extended_texture_coordinate_data_formats GL_ATI_imageon_misc GL_ATI_texture_compression_atitc GL_EXT_blend_equation_separate "
+                      "GL_EXT_blend_func_separate GL_EXT_blend_minmax GL_EXT_blend_subtract GL_EXT_stencil_wrap GL_OES_byte_coordinates "
+                      "GL_OES_compressed_paletted_texture GL_OES_draw_texture GL_OES_fixed_point GL_OES_matrix_palette GL_OES_point_size_array "
+                      "GL_OES_point_sprite GL_OES_read_format GL_OES_single_precision GL_OES_vertex_buffer_object GL_QUALCOMM_vertex_buffer_object";
+                const u32 sa = alloc_heap(h, 1024u);
                 uc_mem_write(uc, sa, txt, std::strlen(txt) + 1);
                 it = strs.emplace(r1, sa).first;
             }
