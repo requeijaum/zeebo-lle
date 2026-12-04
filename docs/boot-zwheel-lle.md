@@ -1174,7 +1174,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com o palco existindo desde os primeiros ticks, `0xE032` (ticks 1 e 4) e `0xE031` (tick 8) devolvem `rc=1`, mas as matrizes de 81 quadros consecutivos continuam idênticas: essas teclas mexem no estado deste formulário (lista/página), não animam o carrossel 3D. O movimento do roller/palco deve vir de outro caminho (o `ValueModel` do roller, `CreateTectoyRollerWidget`, ou eventos `0x7B0A wp=2` que chegam em laço).
 - Próximo passo: ver quem consome `0x7B0A wp=2` (o laço de `0x16029264`) e o `ValueModel` do roller (`0x1601FC88` lê `[obj+0x34]` = modelo): provocar a mudança do valor do modelo e conferir se as matrizes mudam.
 
-## 154. Próximos passos naturais
+## 154. O carrossel gira sozinho: `stage_autorotate_secs=24` e o teto de 2000 disparos
+
+- Por que as matrizes eram idênticas: o `tectoy.cfg` do módulo traz `stage_autorotate_secs=24` (o palco gira sozinho a cada 24 s de tempo virtual) e o laço do relógio virtual do harness (`vfired < 2000`) parava em ~942 quadros (~4 s simulados), antes da autorrotação. Novas variáveis: `ZWHEEL_LLE_VFIRE_MAX=N` (teto de disparos, padrão 2000), `ZWHEEL_LLE_VTIME_S` (já existia, padrão 20 s), `ZWHEEL_LLE_GL_FRAMEHASH=1` (imprime `[frame-hash] quadro=K hash=...` quando o hash das matrizes do quadro muda) e `ZWHEEL_LLE_GL_DUMP_FROM=N` (o despejo só grava os quadros >= N; antes disso só texturas).
+- Medido (`VTIME_S=40`, `VFIRE_MAX=15000`, CLR no boot): o hash das matrizes fica fixo até o quadro 4799 e **muda em cada quadro a partir do 4800** (ritmo de 4 ms por quadro: ~19 s depois do início do palco, perto dos 24 s do cfg contando a abertura), ou seja, o carrossel anima. O ritmo de 4 ms por quadro e a duração da transição ainda não foram medidos.
+- Próximo passo: despejar alguns quadros da transição (`DUMP_FROM=4795`) e renderizá-los para ver o movimento; depois ligar as setas (o cfg indica que o `tectoy` também muda de slide por tecla, `NoSlideToForm`/`SlideOnceToForm`).
+
+## 155. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

@@ -395,6 +395,13 @@ static void gl_dump_call(uc_engine* uc, const char* name, u32 slot, u32 r0, u32 
     if (!g_gl_ev) return;
     static const int cap = std::getenv("ZWHEEL_LLE_GL_DUMP_MAX") ? std::atoi(std::getenv("ZWHEEL_LLE_GL_DUMP_MAX")) : 20000;   // teto de eventos (padrao 20000): o palco passa a desenhar a cada tick
     if (g_gl_n >= cap) return;
+    static const int from_frame = std::getenv("ZWHEEL_LLE_GL_DUMP_FROM") ? std::atoi(std::getenv("ZWHEEL_LLE_GL_DUMP_FROM")) : 0;   // so grava os quadros >= N (glClear delimita); antes disso grava apenas as texturas
+    static int dframe = -1;
+    if (std::string(name) == "glClear") ++dframe;
+    if (from_frame && dframe < from_frame) {
+        const std::string nm0 = name;
+        if (nm0 != "glTexImage2D" && nm0 != "glCompressedTexImage2D" && nm0 != "glGenTextures" && nm0 != "glBindTexture" && nm0 != "glTexParameterx") return;
+    }
     u32 st[6] = {0};
     uc_mem_read(uc, sp, st, sizeof(st));
     std::string extra;
@@ -1585,6 +1592,21 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (idx >= fam_base(F_IGL) && idx < fam_base(F_IEGL)) {
         ++h->gl_calls;
         { auto& e = h->gl_slot_hits[idx - fam_base(F_IGL)]; if (!e.first++) e.second = lr; }
+        if (std::getenv("ZWHEEL_LLE_GL_FRAMEHASH")) {   // hash das matrizes por quadro (glClear delimita); imprime quando muda
+            static uint64_t fh = 1469598103934665603ull, last = 0;
+            static int fno = -1;
+            const u32 sl = idx - fam_base(F_IGL);
+            auto mix = [&](u32 v) { fh = (fh ^ v) * 1099511628211ull; };
+            if (sl == 7) {   // glClear
+                if (fno >= 0 && fh != last) { std::printf("    [frame-hash] quadro=%d uptime=%u hash=%016llx\n", fno, h->uptime, static_cast<unsigned long long>(fh)); last = fh; }
+                ++fno; fh = 1469598103934665603ull;
+            } else if (sl == 52 || sl == 47 || sl == 77 || sl == 63 || sl == 65 /* MultMatrixx, LoadMatrixx, Translatex, Rotatex, Scalex */) {
+                u32 w[16] = {0};
+                if ((sl == 52 || sl == 47) && r0) uc_mem_read(uc, r0, w, sizeof(w));
+                for (u32 v : w) mix(v);
+                mix(r0); mix(r1); mix(r2); mix(r3);
+            }
+        }
         if (const char* gd = std::getenv("ZWHEEL_LLE_GL_DUMP")) {   // despejo completo do fluxo GL (ver gl_dump_call)
             if (!g_gl_ev) { g_gl_dir = gd; std::system(("mkdir -p '" + g_gl_dir + "'").c_str()); g_gl_ev = std::fopen((g_gl_dir + "/events.jsonl").c_str(), "w"); }
             gl_dump_call(uc, gl_name(idx - fam_base(F_IGL)), idx - fam_base(F_IGL), r0, r1, r2, r3, sp, lr);
@@ -3716,6 +3738,7 @@ int main() {
                     u32 st3610 = 0;
                     uc_mem_read(uc, h.p_applet + 0x3610u, &st3610, 4);
                     std::printf("    [extra-event] evt=0x%x wp=%u rc=%u draws+%d app+0x3610=0x%08x timers=%zu\n", ev, wp, rc, h.draws - before, st3610, h.timers.size());
+                    if (g_verbose && std::getenv("ZWHEEL_LLE_SHOW_TIMERS")) for (const auto& tm : h.timers) std::printf("      [timer-pend] pfn=0x%08x user=0x%08x due=%u uptime=%u\n", tm.pfn, tm.puser, tm.due, h.uptime);
                 }
                 }
             }
@@ -4549,7 +4572,8 @@ int main() {
                 }
             };
             drain();
-            while (!q.empty() && vfired < 2000) {
+            static const size_t vfire_max = std::getenv("ZWHEEL_LLE_VFIRE_MAX") ? static_cast<size_t>(std::atol(std::getenv("ZWHEEL_LLE_VFIRE_MAX"))) : 2000u;   // teto de disparos do relogio virtual (padrao 2000)
+            while (!q.empty() && vfired < vfire_max) {
                 auto it = std::min_element(q.begin(), q.end(),
                                           [](const Due& a, const Due& b) { return a.at < b.at; });
                 if (it->at > limit_ms) break;
