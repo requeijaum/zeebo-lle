@@ -1441,6 +1441,23 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 std::printf("    [gl-call] #%d %s(0x%x, 0x%x, 0x%x, 0x%x, sp=[0x%x 0x%x 0x%x 0x%x]) slot=%u lr=0x%08x\n", gl_traced, gl_name(idx - fam_base(F_IGL)), r0, r1, r2, r3, st[0], st[1], st[2], st[3], idx - fam_base(F_IGL), lr);
             }
         }
+        if (idx - fam_base(F_IGL) == 36u && r0 && r0 <= 4096u && r1 && !std::getenv("ZWHEEL_LLE_NO_GL_IDS")) {   // glGenTextures(n, ids): ids sequenciais
+            static u32 next_tex = 1;
+            for (u32 i = 0; i < r0; ++i) { const u32 v = next_tex++; uc_mem_write(uc, r1 + 4 * i, &v, 4); }
+            finish(0);
+            return;
+        }
+        if (idx - fam_base(F_IGL) == 38u && r1 && !std::getenv("ZWHEEL_LLE_NO_GL_IDS")) {   // glGetIntegerv(pname, out): limites
+            u32 v = 0;
+            if (r0 == 0x0D33u) v = 1024;          // GL_MAX_TEXTURE_SIZE
+            else if (r0 == 0x0D3Au) v = 1024;     // GL_MAX_VIEWPORT_DIMS
+            else if (r0 == 0x84E2u) v = 2;        // GL_MAX_TEXTURE_UNITS
+            else if (r0 == 0x86A2u) v = 0;        // GL_NUM_COMPRESSED_TEXTURE_FORMATS
+            if (g_verbose) std::printf("    [glGetIntegerv] pname=0x%x -> %u\n", r0, v);
+            uc_mem_write(uc, r1, &v, 4);
+            finish(0);
+            return;
+        }
         if (idx - fam_base(F_IGL) == 39u) {   // glGetString(name): 0x1F00 vendor, 0x1F01 renderer, 0x1F02 version, 0x1F03 extensions
             static std::map<u32, u32> strs;
             auto it = strs.find(r1);
@@ -4132,6 +4149,7 @@ int main() {
                 if (c.clsid == want && c.obj) w = c.obj;
                 if (c.clsid == 0x01028e13u && c.obj && !cv) cv = c.obj;
             }
+            if (want >= 0x20000000u) w = want;   // valor de heap: usa o objeto diretamente
             u32 wvt = 0;
             if (w) uc_mem_read(uc, w, &wvt, 4);
             std::printf("    [draw-sweep] clsid=0x%08x obj=0x%08x vt=0x%08x canvas=0x%08x\n", want, w, wvt, cv);

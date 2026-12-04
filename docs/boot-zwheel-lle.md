@@ -1110,7 +1110,16 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O `tectoy` abre os ativos do palco (`stage_background.bmp`, `stage_curtain_map.qxt`, `stage_glass_map.qxt`, `assets/stage_slides/N/slidebanner.qxt` x15, `slidemodel.qxm`, `slideanim.qxa`, `banner1..3.qxt`, `graybordertxt2.qxt`): `.qxt` (textura), `.qxm` (modelo) e `.qxa` (animação) são formatos próprios; decodificá-los é o caminho para um renderizador real.
 - Limitações atuais do stub GL: `glGenTextures` não escreve nomes de textura (os ids ficam indefinidos) e nenhuma função GL tem efeito (só contagem). Próximos passos: (1) fazer o `glGenTextures` devolver ids sequenciais e `glGetIntegerv` responder limites (tamanho máximo de textura etc.); (2) achar por que não há `glDrawElements` (o laço de renderização depende do temporizador de quadros ou do palco `0x160213D0`); (3) decodificar o formato `.qxt`/`.qxm`.
 
-## 145. Próximos passos naturais
+## 145. O palco é carregado, mas nada chama as funções de desenho GL
+
+- `glGenTextures` agora devolve ids sequenciais e `glGetIntegerv` responde limites (`GL_MAX_TEXTURE_SIZE`/`GL_MAX_VIEWPORT_DIMS` = 1024, `GL_MAX_TEXTURE_UNITS` = 2; `ZWHEEL_LLE_NO_GL_IDS=1` desliga): sem mudança na sequência de chamadas (356), e ainda sem `glDrawArrays`/`glDrawElements`.
+- Os 12 pontos de chamada de `glDrawArrays`/`glDrawElements` ficam em 6 funções (`0x1601F780`, `0x16020128`, `0x160420B4`, `0x16048BF4`, `0x16048CE0`, `0x16049834`); nenhuma executa, e o grafo para cima das 5 primeiras só chega às mesmas raízes sem chamador direto (`0x1600100C`, `0x160014AC`, `0x1602E610`, `0x160632A8`, `0x1607EB74`, `0x16083580`): são métodos chamados por tabela (desenho do widget).
+- O palco é de fato criado: com CLR no boot o `tectoy` abre `stage_background.bmp`, `stage_curtain_map.qxt`, `stage_top_anim.qxa`, `assets/stage_slides/50088/{slidemodel.qxm,banner1..3.qxt,graybordertxt2.qxt,slideanim.qxa}` e `slidebanner.qxt` dos 15 slides `50081..50095`, e depois envia `0x7B0A` ao applet.
+- Timers: `0x160671E8` dispara 1779 vezes (invalida o widget no pai: `pai = [widget+0x14]`; `pai->vtbl[3](pai, widget, 0, 0)`; o widget é `0x307260D0`, classe `0x01028E14`, pai `0x302D4EA8` classe `0x01028E3F`) e `0x1601FC88` 223 vezes (roller). O pai existe, mas nenhum desenho do widget chega ao `tectoy`.
+- `ZWHEEL_LLE_DRAW_SWEEP` aceita agora um endereço de heap (>= `0x20000000`) como objeto; no fim da execução `[0x307260D0]` já é 0 (objeto liberado), então não serve como chamada tardia: o desenho precisa ser provocado durante a execução.
+- Próximo passo: descobrir quem deveria pedir o desenho (a raiz agenda via `[raiz-agenda]` e o callback `0x11351759` desenha o formulário, mas o `tectoy` só recebe `Draw` dos widgets que o `RootForm` percorre; verificar se o palco entra na lista de filhos visíveis e se o `Draw` do firmware chega ao callback de `CreateOwnerDrawWidget`).
+
+## 146. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
