@@ -1211,7 +1211,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Nova variável `ZWHEEL_LLE_STAGE_KEYS="tick:tecla,..."` chama esse tratador no tick N do palco com o estado lido de `r0`. Medido: `0xE034` no tick 100 devolve `rc=1` e o hash das matrizes passa a mudar **a partir do quadro 100** com a mesma sequência de hashes da autorrotação (`9c87d13a...`, `3cdf3dfe...`), ou seja, a seta direita dispara o mesmo passo da autorrotação, sem esperar os 24 s.
 - Por que as teclas pelo applet não chegavam (seções 151 a 153): o evento `0x100` entregue ao applet é consumido pelo formulário da biblioteca e nunca é repassado ao palco; o caminho do firmware (widget -> `0x16065724`) não é reproduzido pelo harness. Próximo passo: achar quem chama `0x16065724` no caminho real (provavelmente a tabela de callbacks do widget `0x01028E14`) e reproduzi-lo, para que as teclas entreguem ao palco sem atalho.
 
-## 160. Próximos passos naturais
+## 160. Quem registra o tratador do palco: `CreateStageWidget` -> `HandlerDesc` no objeto pai
+
+- `0x16013010` (`CreateStageWidget`) monta no estado do palco um `HandlerDesc` `{pfn = 0x16065724 em [+0x18], pData = estado em [+0x1C], pfnFree = 0 em [+0x20]}` (as outras funções do bloco, `0x1606562C` desenho e `0x16065998` destruição, vêm do mesmo ponto em `0x132AC` e `0x132B8`) e o entrega ao objeto pai `[sp+0xC]` pelo slot 4 da vtbl (`AddHandler`, `0x16013480`). Ou seja, o firmware chama o tratador de teclas do palco pela cadeia de handlers do formulário pai (`0x302D4EA8`, vtbl `0x302D4F9C`).
+- Teste: `ZWHEEL_LLE_STAGE_KEYS_PARENT=0x302D4EA8:slot` com `ZWHEEL_LLE_STAGE_KEYS="100:0xE034"` entrega a tecla pelo `HandleEvent` do pai em vez de chamar o tratador direto. Slots 3 (`0x113412B5`) e 4 (`0x11341427`) devolvem `rc=1`, o slot 5 (`0x113411B3`) `rc=14`, mas o índice do slide fica em 7 e o hash das matrizes **não muda**: o pai consome a tecla sem repassá-la ao `HandlerDesc` do palco (falta foco, estado ou a ordem da cadeia; não investigado).
+- Situação: o atalho `ZWHEEL_LLE_STAGE_KEYS` (chamada direta de `0x16065724`) é o jeito suportado de mover o carrossel no harness. Entregar a tecla pelo caminho do firmware fica em aberto: precisa ler o código do pai (`0x11341427`) para ver como percorre a lista de handlers.
+
+## 161. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

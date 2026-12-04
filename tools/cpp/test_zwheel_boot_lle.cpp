@@ -1271,7 +1271,17 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (at != tk2 || !q || *q != ':') continue;
                 const u32 key = static_cast<u32>(std::strtoul(q + 1, nullptr, 0));
                 in_call = true;
-                const u32 rc = call_guest(h, 0x16065724u, st, 0x100u, key, 0u);
+                u32 fnk = 0x16065724u, objk = st;
+                if (const char* pe = std::getenv("ZWHEEL_LLE_STAGE_KEYS_PARENT")) {   // 0xOBJ[:slot]: entrega a tecla pelo HandleEvent de um objeto (ex.: o pai do palco), nao direto ao tratador
+                    char* e3 = nullptr;
+                    objk = static_cast<u32>(std::strtoul(pe, &e3, 0));
+                    const u32 slot = (e3 && *e3 == ':') ? static_cast<u32>(std::strtoul(e3 + 1, nullptr, 0)) : 4u;
+                    u32 vt = 0; fnk = 0;
+                    uc_mem_read(uc, objk, &vt, 4);
+                    if (vt) uc_mem_read(uc, vt + 4 * slot, &fnk, 4);
+                    std::printf("    [stage-key] via obj=0x%08x vt=0x%08x slot=%u fn=0x%08x\n", objk, vt, slot, fnk);
+                }
+                const u32 rc = fnk ? call_guest(h, fnk, objk, 0x100u, key, 0u) : 0xffffu;
                 in_call = false;
                 std::printf("    [stage-key] tick=%d estado=0x%08x tecla=0x%x rc=%u idx=", tk2, st, key, rc);
                 u32 idx = 0;
