@@ -1186,7 +1186,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com `DUMP_FROM=4795` e 12000 eventos (17 `glClear`: 5 do início, 12 do trecho 4795+), os quadros do início saem idênticos ao `f0.png` (diferença média 0,0); os do trecho final diferem dele (média de 15,2 níveis de cinza), mas dois quadros do trecho (`r8` e `r12`) saem idênticos entre si, embora o hash das matrizes mude a cada quadro. Descrição por modelo de visão (não conferida pixel a pixel): a cena continua o palco branco com painel laranja "A rede Zeebo Net ... descontinuados", com mudanças sutis de iluminação/geometria nos quadros finais.
 - Leitura honesta: confirmado que o estado dos quadros muda depois do tick 4800; **não** confirmado que o painel central mudou de slide (a transição visível pode estar mais adiante, ou a mudança por quadro é pequena demais para o renderizador offline, que não faz blend/stencil/luz). Próximo passo: hash por quadro do conteúdo desenhado (não só das matrizes) para achar o pico de mudança, e despejar essa janela; em seguida ligar as setas.
 
-## 156. Próximos passos naturais
+## 156. Como o carrossel gira (medido): `glRotatex` por slide, 3° por quadro
+
+- `ZWHEEL_LLE_FH_ROT=1` (com `GL_FRAMEHASH=1`) imprime os `glRotatex`/`glTranslatex` dos quadros 4797..4802. Cada quadro desenha 5 slides, cada um com `glTranslatex(0, 602996, -139984)` (0; 9,20; -2,136 em 16.16) e um `glRotatex` em torno do eixo y (`0, 63369, 16836` = vetor (0, 0,967, 0,257) em 16.16): os ângulos (16.16 graus) são 360°, 330°, 300°, 30° e 60° antes de começar: 5 posições a 30° de distância sobre o anel.
+- No quadro 4800 todos os ângulos caem 3° (`196608` em 16.16) por quadro: `23592960 -> 23396352`. Sem tecla, a autorrotação (`stage_autorotate_secs=24` do `tectoy.cfg`) mexe o anel uma vez e para: o hash das matrizes muda nos quadros 4800..4842 (24 mudanças no intervalo) e fica fixo até o fim da simulação (40 s). Ou seja, a transição de um slide dura ~42 quadros e depois o anel descansa; a rotação visível é pequena porque só um ou dois slides aparecem no enquadramento.
+- Consequência para o renderizador: o movimento vem inteiro das matrizes (já reproduzidas); a ausência de diferença visível entre dois quadros próximos (`r8` = `r12`) é do renderizador offline (sem blend/luz) e do pouco movimento de 3° por quadro; para ver a mudança de slide é preciso comparar quadros separados por ~30 quadros.
+
+## 157. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

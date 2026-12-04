@@ -1602,6 +1602,9 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (sl == 7) {   // glClear
                 if (fno >= 0 && fh != last) { std::printf("    [frame-hash] quadro=%d uptime=%u hash=%016llx\n", fno, h->uptime, static_cast<unsigned long long>(fh)); last = fh; }
                 ++fno; fh = 1469598103934665603ull;
+            } else if (std::getenv("ZWHEEL_LLE_FH_ROT") && (sl == 63 || sl == 77) && fno >= 4797 && fno < 4803) {   // imprime Rotatex/Translatex dos quadros 4797..4802
+                std::printf("    [fh-%s] quadro=%d %d %d %d %d\n", sl == 63 ? "rot" : "tr", fno, static_cast<int>(r0), static_cast<int>(r1), static_cast<int>(r2), static_cast<int>(r3));
+                mix(r0); mix(r1); mix(r2); mix(r3);
             } else if (sl == 52 || sl == 47 || sl == 77 || sl == 63 || sl == 65 /* MultMatrixx, LoadMatrixx, Translatex, Rotatex, Scalex */) {
                 u32 w[16] = {0};
                 if ((sl == 52 || sl == 47) && r0) uc_mem_read(uc, r0, w, sizeof(w));
