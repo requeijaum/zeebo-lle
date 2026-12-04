@@ -122,6 +122,7 @@ static constexpr u32 H_REALLOC           = 0x10d6f988u;
 static constexpr u32 H_DBGPRINTF         = 0x11155860u;
 static constexpr u32 H_GETAPPINSTANCE    = 0x10989592u;
 static constexpr u32 H_GET_ACTIVE_ISHELL = 0x10b9c634u;
+static u32 g_stage_parent = 0;   // widget pai que recebe o HandlerDesc do palco (0x16013488)
 static constexpr u32 H_GETUPTIMEMS_1     = 0x1130a3ecu;
 static constexpr u32 H_GETUPTIMEMS_2     = 0x111554acu;
 // Mutexes de kernel OKL4/Iguana: cooperative single-thread => no-op honesto.
@@ -1252,6 +1253,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         std::printf("    [raiz-agenda] shell=0x%08x fn_slot=0x%08x r1=%u r2(cb)=0x%08x cb+0x10=0x%08x cb+0x14=0x%08x\n", r0, r4v, r1, r2, fnv, usv);
         (void)r3v;
     }
+    if (pc == 0x16013488u) { uc_reg_read(uc, UC_ARM_REG_R0, &g_stage_parent); }   // AddHandler(pai, HandlerDesc do palco): guarda o widget pai
     if (pc == 0x160671E8u && std::getenv("ZWHEEL_LLE_STAGE_KEYS")) {   // ZWHEEL_LLE_STAGE_KEYS="tick:tecla,..." chama o HandleEvent do palco (0x16065724: 0xE033 = slide anterior, 0xE034 = proximo) com r0 = estado do palco
         static int tk2 = 0;
         static bool in_call = false;
@@ -1272,7 +1274,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 const u32 key = static_cast<u32>(std::strtoul(q + 1, nullptr, 0));
                 in_call = true;
                 u32 fnk = 0x16065724u, objk = st;
-                if (const char* pe = std::getenv("ZWHEEL_LLE_STAGE_KEYS_PARENT")) {   // 0xOBJ[:slot]: entrega a tecla pelo HandleEvent de um objeto (ex.: o pai do palco), nao direto ao tratador
+                if (g_stage_parent && !std::getenv("ZWHEEL_LLE_STAGE_KEYS_DIRECT") && !std::getenv("ZWHEEL_LLE_STAGE_KEYS_PARENT")) {   // padrao: entrega pelo HandleEvent (vtbl slot 3) do widget pai, o caminho do firmware
+                    uc_mem_read(uc, g_stage_parent, &objk, 4);
+                    u32 vt = objk; objk = g_stage_parent; fnk = 0;
+                    if (vt) uc_mem_read(uc, vt + 12, &fnk, 4);
+                    std::printf("    [stage-key] via pai=0x%08x vt=0x%08x fn=0x%08x\n", objk, vt, fnk);
+                } else if (const char* pe = std::getenv("ZWHEEL_LLE_STAGE_KEYS_PARENT")) {   // 0xOBJ[:slot]: entrega a tecla pelo HandleEvent de um objeto (ex.: o pai do palco), nao direto ao tratador
                     char* e3 = nullptr;
                     objk = static_cast<u32>(std::strtoul(pe, &e3, 0));
                     const u32 slot = (e3 && *e3 == ':') ? static_cast<u32>(std::strtoul(e3 + 1, nullptr, 0)) : 4u;

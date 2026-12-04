@@ -1217,7 +1217,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Teste: `ZWHEEL_LLE_STAGE_KEYS_PARENT=0x302D4EA8:slot` com `ZWHEEL_LLE_STAGE_KEYS="100:0xE034"` entrega a tecla pelo `HandleEvent` do pai em vez de chamar o tratador direto. Slots 3 (`0x113412B5`) e 4 (`0x11341427`) devolvem `rc=1`, o slot 5 (`0x113411B3`) `rc=14`, mas o índice do slide fica em 7 e o hash das matrizes **não muda**: o pai consome a tecla sem repassá-la ao `HandlerDesc` do palco (falta foco, estado ou a ordem da cadeia; não investigado).
 - Situação: o atalho `ZWHEEL_LLE_STAGE_KEYS` (chamada direta de `0x16065724`) é o jeito suportado de mover o carrossel no harness. Entregar a tecla pelo caminho do firmware fica em aberto: precisa ler o código do pai (`0x11341427`) para ver como percorre a lista de handlers.
 
-## 161. Próximos passos naturais
+## 161. As setas movem o carrossel pelo caminho do firmware
+
+- Correção da seção 160: o `AddHandler` do `HandlerDesc` do palco (`0x16013488`, `r0`) vai para o widget **`0x307F4A90`** (vtbl `0x307F4AF8`), não para o `0x302D4EA8`. O slot 4 do `0x302D4EA8` (`0x11341427`) era um cálculo de coordenadas (soma deslocamentos e repassa ao filho), não o `HandleEvent`.
+- O `HandleEvent` do widget pai é o slot 3 da vtbl (`0x1135BF01`). Entregar a tecla por ele aciona o tratador do palco pela cadeia de handlers do firmware: `0xE034` no tick 100 -> `rc=1`, índice do slide 7 -> 8, hash das matrizes muda a partir do quadro 100; `0xE033` no tick 300 -> `rc=1`, índice 8 -> 7. Slots 5 e 6 devolvem `-2` (não são `HandleEvent`).
+- O harness agora guarda o pai (`g_stage_parent`, capturado em `0x16013488`) e `ZWHEEL_LLE_STAGE_KEYS="tick:tecla,..."` entrega por esse caminho por padrão (`ZWHEEL_LLE_STAGE_KEYS_DIRECT=1` volta à chamada direta de `0x16065724`; `ZWHEEL_LLE_STAGE_KEYS_PARENT=0xOBJ:slot` testa outro objeto).
+- Estado: teclas esquerda/direita da Z-Wheel funcionam em LLE (firmware real roteando para o `tectoy`). Falta entregar essas teclas pelo `EXTRA_EVENTS`/applet (hoje o formulário da biblioteca as consome antes) e renderizar o resultado.
+
+## 162. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
