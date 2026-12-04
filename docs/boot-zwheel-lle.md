@@ -1156,7 +1156,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Do `zsdk-src`: o hardware real é ES 1.0 (`GLES11` nulo), logo as funções só-1.1 (`glTexParameteri`, `glTexEnvi`) não fazem nada e o `tectoy` usa as variantes de ponto fixo, o que bate com `glTexParameterx`/`glTexEnvx` no despejo; `GL_MAX_TEXTURE_SIZE` = 1024 e 2 unidades de textura (já respondidos); a profundidade é de 16 bits e o stencil de 0 bits na configuração do homebrew (o `tectoy` usa `glStencilFunc`/`glStencilOp` no espelho do piso, então a configuração do Z-Wheel provavelmente pede stencil).
 - Quadros 0, 5 e 40 renderizados do despejo de 90 mil eventos (`gl_dump_render.py --frame K --vp 640x330`) são **idênticos** (diferença média 0): o carrossel está parado em repouso até chegar uma tecla; o próximo passo é injetar teclas (esquerda/direita) e comparar os quadros. A wiki F4b ganhou a seção do palco 3D.
 
-## 151. Próximos passos naturais
+## 151. As setas não movem o carrossel (negativo)
+
+- Com CLR no boot e o palco desenhando, entregar ao applet `EVT_KEY` (`0x100`), `0x101` e `0x102` com as teclas `0xE031..0xE038` devolve sempre `rc=0` (não tratado), e as matrizes de 94 quadros consecutivos (hash de `glLoadMatrixx`/`glMultMatrixx`/`glTranslatex`/`glRotatex` por quadro) não mudam: o carrossel não avança.
+- Hipóteses ainda abertas (não verificadas): o foco do formulário não está no widget do palco; o roller só trata um evento de comando/valor (não uma tecla); ou o tratador de teclas do palco (`0x1601FC88` e vizinhas) só é instalado depois de um evento que o harness não envia (por exemplo o `0x7B0A`/`0x7B02` já visto, ou o fim da varredura da biblioteca).
+- Próximo passo: ler `0x1601FC88` (timer do roller, 223 disparos) e o tratador de eventos registrado pelo `CreateTectoyRollerWidget` para ver qual evento move o roller.
+
+## 152. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
