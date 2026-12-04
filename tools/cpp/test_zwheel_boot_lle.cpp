@@ -366,6 +366,10 @@ static const u8* va_ptr(const std::vector<u8>& img, const std::vector<Seg>& segs
 }
 
 // ---------------------------------------------------------------------------
+// Tabela do IGL do tectoy (AEECLSID_GL): slot = 3 + indice na lista alfabetica do OpenGL ES 1.0 (Common-Lite). Confirmado por glGetError=37, glGetString=39, glTexImage2D=74, glTexParameterx=75.
+static const char* const kGlNames[] = {"glActiveTexture", "glAlphaFuncx", "glBindTexture", "glBlendFunc", "glClear", "glClearColorx", "glClearDepthx", "glClearStencil", "glClientActiveTexture", "glColor4x", "glColorMask", "glColorPointer", "glCompressedTexImage2D", "glCompressedTexSubImage2D", "glCopyTexImage2D", "glCopyTexSubImage2D", "glCullFace", "glDeleteTextures", "glDepthFunc", "glDepthMask", "glDepthRangex", "glDisable", "glDisableClientState", "glDrawArrays", "glDrawElements", "glEnable", "glEnableClientState", "glFinish", "glFlush", "glFogx", "glFogxv", "glFrontFace", "glFrustumx", "glGenTextures", "glGetError", "glGetIntegerv", "glGetString", "glHint", "glLightModelx", "glLightModelxv", "glLightx", "glLightxv", "glLineWidthx", "glLoadIdentity", "glLoadMatrixx", "glLogicOp", "glMaterialx", "glMaterialxv", "glMatrixMode", "glMultMatrixx", "glMultiTexCoord4x", "glNormal3x", "glNormalPointer", "glOrthox", "glPixelStorei", "glPointSizex", "glPolygonOffsetx", "glPopMatrix", "glPushMatrix", "glReadPixels", "glRotatex", "glSampleCoverage", "glScalex", "glScissor", "glShadeModel", "glStencilFunc", "glStencilMask", "glStencilOp", "glTexCoordPointer", "glTexEnvx", "glTexEnvxv", "glTexImage2D", "glTexParameterx", "glTexSubImage2D", "glTranslatex", "glVertexPointer", "glViewport"};
+static const char* gl_name(u32 slot) { return slot >= 3 && slot - 3 < sizeof(kGlNames) / sizeof(kGlNames[0]) ? kGlNames[slot - 3] : "?"; }
+
 static u32 alloc_heap(Harness* h, u32 sz) {
     const u32 aligned = (sz + 7u) & ~7u;
     static const bool reuse = std::getenv("ZWHEEL_LLE_FREE_HEAP") != nullptr;   // FREE devolve o bloco (padrao: heap so cresce)
@@ -1428,6 +1432,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (idx >= fam_base(F_IGL) && idx < fam_base(F_IEGL)) {
         ++h->gl_calls;
         { auto& e = h->gl_slot_hits[idx - fam_base(F_IGL)]; if (!e.first++) e.second = lr; }
+        if (const char* gt = std::getenv("ZWHEEL_LLE_GL_TRACE")) {   // ZWHEEL_LLE_GL_TRACE=N: primeiras N chamadas GL com argumentos (r1..r3, pilha)
+            static int gl_traced = 0;
+            if (gl_traced < std::atoi(gt)) {
+                ++gl_traced;
+                u32 st[4] = {0, 0, 0, 0};
+                uc_mem_read(uc, sp, st, 16);
+                std::printf("    [gl-call] #%d %s(0x%x, 0x%x, 0x%x, 0x%x, sp=[0x%x 0x%x 0x%x 0x%x]) slot=%u lr=0x%08x\n", gl_traced, gl_name(idx - fam_base(F_IGL)), r0, r1, r2, r3, st[0], st[1], st[2], st[3], idx - fam_base(F_IGL), lr);
+            }
+        }
         if (idx - fam_base(F_IGL) == 39u) {   // glGetString(name): 0x1F00 vendor, 0x1F01 renderer, 0x1F02 version, 0x1F03 extensions
             static std::map<u32, u32> strs;
             auto it = strs.find(r1);
@@ -4857,7 +4870,7 @@ int main() {
     }
 
     if (std::getenv("ZWHEEL_LLE_GL_SLOTS")) {   // chamadas GL/EGL por posicao da tabela (slot, quantidade, primeiro lr)
-        for (const auto& kv : h.gl_slot_hits)  std::printf("    [gl-slot]  %3u x%-6d lr=0x%08x\n", kv.first, kv.second.first, kv.second.second);
+        for (const auto& kv : h.gl_slot_hits)  std::printf("    [gl-slot]  %3u x%-6d lr=0x%08x %s\n", kv.first, kv.second.first, kv.second.second, gl_name(kv.first));
         for (const auto& kv : h.egl_slot_hits) std::printf("    [egl-slot] %3u x%-6d lr=0x%08x\n", kv.first, kv.second.first, kv.second.second);
     }
     std::printf("\n%s: totals draws=%d timers=%zu textos=%zu gl=%d eventos=%zu\n",

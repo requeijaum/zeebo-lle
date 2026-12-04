@@ -1103,7 +1103,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Novas variáveis: `ZWHEEL_LLE_HITPC_REGS=1` (imprime `r0..r12` e `sp` em cada `HITPC`). O gate padrão não mudou.
 - Próximo passo: ver onde a varredura da biblioteca para (`Checking item`: `nOwner`) e o que ela espera (a biblioteca vazia deve dar o `0x5EC`).
 
-## 144. Próximos passos naturais
+## 144. A tabela do `IGL` do `tectoy` é a lista alfabética do OpenGL ES 1.0 (Common-Lite)
+
+- O objeto GL global do `tectoy` (`AEECLSID_GL = 0x01014BC3`, ponteiro em `tectoy+0x1608F7E4`) é uma **tabela de funções GL sem `this`** (o primeiro argumento do `glX` fica em `r0`, o segundo em `r1`...), na ordem alfabética do **OpenGL ES 1.0 Common-Lite** (só variantes de ponto fixo `x`): `slot = 3 + índice` (os slots 0..2 são `AddRef`/`Release`/`QueryInterface`), 77 funções, `glActiveTexture` (slot 3) até `glViewport` (slot 79). Confirmado por `glGetError=37`, `glGetString=39`, `glTexImage2D=74` e `glTexParameterx=75` (argumentos `0x2800/0x2600`) e por contagens coerentes (25 `glGenTextures` + 25 `glBindTexture` + 25 `glPixelStorei` + 100 `glTexParameterx` = 4 por textura). O harness traz a tabela (`kGlNames`).
+- `ZWHEEL_LLE_GL_SLOTS=1` agora imprime o nome da função; `ZWHEEL_LLE_GL_TRACE=N` imprime as primeiras `N` chamadas com `r0..r3` e a pilha. No boot com CLR e `GL_STUB`: 25 texturas (`glGenTextures`, `glBindTexture`, `glPixelStorei`, 4 `glTexParameterx`), 28 `glTexImage2D` e 19 `glCompressedTexImage2D` (as texturas `.qxt` do palco), `glEnable`/`glDisable` (28 cada), `glCullFace`, `glDepthFunc`, `glShadeModel`, `glTexEnvx`, `glFrustumx`, `glLoadIdentity`, `glLoadMatrixx`, `glMatrixMode` (2), `glClearColorx`, e **nenhum** `glDrawArrays`/`glDrawElements`: a inicialização 3D termina, mas o palco ainda não desenha.
+- O `tectoy` abre os ativos do palco (`stage_background.bmp`, `stage_curtain_map.qxt`, `stage_glass_map.qxt`, `assets/stage_slides/N/slidebanner.qxt` x15, `slidemodel.qxm`, `slideanim.qxa`, `banner1..3.qxt`, `graybordertxt2.qxt`): `.qxt` (textura), `.qxm` (modelo) e `.qxa` (animação) são formatos próprios; decodificá-los é o caminho para um renderizador real.
+- Limitações atuais do stub GL: `glGenTextures` não escreve nomes de textura (os ids ficam indefinidos) e nenhuma função GL tem efeito (só contagem). Próximos passos: (1) fazer o `glGenTextures` devolver ids sequenciais e `glGetIntegerv` responder limites (tamanho máximo de textura etc.); (2) achar por que não há `glDrawElements` (o laço de renderização depende do temporizador de quadros ou do palco `0x160213D0`); (3) decodificar o formato `.qxt`/`.qxm`.
+
+## 145. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
