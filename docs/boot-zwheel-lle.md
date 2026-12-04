@@ -1162,7 +1162,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Hipóteses ainda abertas (não verificadas): o foco do formulário não está no widget do palco; o roller só trata um evento de comando/valor (não uma tecla); ou o tratador de teclas do palco (`0x1601FC88` e vizinhas) só é instalado depois de um evento que o harness não envia (por exemplo o `0x7B0A`/`0x7B02` já visto, ou o fim da varredura da biblioteca).
 - Próximo passo: ler `0x1601FC88` (timer do roller, 223 disparos) e o tratador de eventos registrado pelo `CreateTectoyRollerWidget` para ver qual evento move o roller.
 
-## 152. Próximos passos naturais
+## 152. Teclas no palco: o tratador de teclas é um diálogo do `tectoy` (`0x16029264`), não o palco
+
+- As teclas da seção 151 eram entregues cedo demais (o palco só existe depois da varredura da biblioteca, ~300 ticks do `0x160671E8`). Novas variáveis: `ZWHEEL_LLE_TICK_EVENTS="tick:evt:wp,..."` entrega eventos ao applet no N-ésimo tick do palco (`[tick-event] ... rc draws+ gl+`) e `ZWHEEL_LLE_KEY_OBJ=0xOBJ[:slot]` entrega os eventos de `ZWHEEL_LLE_EXTRA_EVENTS` direto ao `HandleEvent` de um widget.
+- Com o palco existente (ticks 300 a 330), `EVT_KEY` (`0x100`) com `0xE034`, `0xE033`, `0xE035` e `0xE032`: `rc=0`, `0`, `1` (`draws+4`) e `1`; `0x101` e `0x102` sempre `rc=0`. Das 24 rotinas do `tectoy` que comparam o evento com `0x100` e a tecla com `0xE000..`, só `0x16029264` executa (r0 = `0x30903c20`, chamada pelo tratador de diálogo do firmware `0x1042xxxx` com `0x800/0x801`, o protocolo de propriedades da seção 152 anterior, e com `0x7B0A wp=2` em laço); o tratador do palco/roller (`0x16020F48` e vizinhas) nunca é chamado.
+- Conclusão provisória: há um diálogo do `tectoy` (`0x30903C20`) ativo e com o foco, que consome as teclas (`0xE035` e `0xE032` devolvem 1: aceitar/cancelar?) e impede que cheguem ao palco; a varredura continua em `0x7B0A wp=2`. Próximo passo: identificar esse diálogo (classe `0x16029264`, mensagem exibida) e fechá-lo.
+
+## 153. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

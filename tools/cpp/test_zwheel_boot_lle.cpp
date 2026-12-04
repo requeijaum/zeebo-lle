@@ -1243,6 +1243,26 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         std::printf("    [raiz-agenda] shell=0x%08x fn_slot=0x%08x r1=%u r2(cb)=0x%08x cb+0x10=0x%08x cb+0x14=0x%08x\n", r0, r4v, r1, r2, fnv, usv);
         (void)r3v;
     }
+    if (pc == 0x160671ECu && std::getenv("ZWHEEL_LLE_TICK_EVENTS")) {   // ZWHEEL_LLE_TICK_EVENTS="tick:evt:wp,..." entrega eventos ao applet no N-esimo tick do palco (o palco so existe depois da varredura da biblioteca)
+        static int tk = 0;
+        ++tk;
+        std::string sx(std::getenv("ZWHEEL_LLE_TICK_EVENTS"));
+        size_t pos2 = 0;
+        while (pos2 < sx.size()) {
+            size_t end = sx.find(',', pos2);
+            if (end == std::string::npos) end = sx.size();
+            const std::string tok = sx.substr(pos2, end - pos2);
+            pos2 = end + 1;
+            char* q = nullptr;
+            const int at = static_cast<int>(std::strtol(tok.c_str(), &q, 0));
+            if (at != tk || !q || *q != ':') continue;
+            const u32 ev = static_cast<u32>(std::strtoul(q + 1, &q, 0));
+            const u32 wp = (q && *q == ':') ? static_cast<u32>(std::strtoul(q + 1, nullptr, 0)) : 0u;
+            const int d0 = h->draws, g0 = h->gl_calls;
+            const u32 rc = call_guest(h, h->app_hevt, h->p_applet, ev, wp, 0);
+            std::printf("    [tick-event] tick=%d evt=0x%x wp=0x%x rc=%u draws+%d gl+%d\n", tk, ev, wp, rc, h->draws - d0, h->gl_calls - g0);
+        }
+    }
     if (pc == 0x160671ECu && std::getenv("ZWHEEL_LLE_DRAW_ON_TICK")) {   // timer do palco: na N-esima vez, varre o vtbl do widget com Draw(this, canvas, 0, 0)
         static int ticks = 0;
         if (++ticks == std::atoi(std::getenv("ZWHEEL_LLE_DRAW_ON_TICK"))) {
@@ -3679,7 +3699,18 @@ int main() {
                     const u32 ev = static_cast<u32>(std::strtoul(tok.c_str(), nullptr, 0));
                     const u32 wp = c == std::string::npos ? 0u : static_cast<u32>(std::strtoul(tok.c_str() + c + 1, nullptr, 0));
                     const int before = h.draws;
-                    const u32 rc = call_guest(&h, h.app_hevt, h.p_applet, ev, wp, 0);
+                    u32 rc = 0;
+                    if (const char* ko = std::getenv("ZWHEEL_LLE_KEY_OBJ")) {   // ZWHEEL_LLE_KEY_OBJ=0xOBJ[:slot]: entrega o evento direto ao HandleEvent do widget (vtbl[slot], padrao 3)
+                        char* e2 = nullptr;
+                        const u32 obj = static_cast<u32>(std::strtoul(ko, &e2, 0));
+                        const u32 slot = (e2 && *e2 == ':') ? static_cast<u32>(std::strtoul(e2 + 1, nullptr, 0)) : 3u;
+                        u32 vt = 0, fn = 0;
+                        uc_mem_read(uc, obj, &vt, 4);
+                        if (vt) uc_mem_read(uc, vt + 4 * slot, &fn, 4);
+                        rc = (ev == 0x100 && wp == 57392u) ? call_guest(&h, h.app_hevt, h.p_applet, ev, wp, 0) : (fn ? call_guest(&h, fn, obj, ev, wp, 0) : 0xffffu);
+                        std::printf("    [key-obj] obj=0x%08x vt=0x%08x fn=0x%08x\n", obj, vt, fn);
+                    } else
+                        rc = call_guest(&h, h.app_hevt, h.p_applet, ev, wp, 0);
                     pump();
                     {
                     u32 st3610 = 0;
