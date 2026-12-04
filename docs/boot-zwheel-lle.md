@@ -1192,7 +1192,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - No quadro 4800 todos os ângulos caem 3° (`196608` em 16.16) por quadro: `23592960 -> 23396352`. Sem tecla, a autorrotação (`stage_autorotate_secs=24` do `tectoy.cfg`) mexe o anel uma vez e para: o hash das matrizes muda nos quadros 4800..4842 (24 mudanças no intervalo) e fica fixo até o fim da simulação (40 s). Ou seja, a transição de um slide dura ~42 quadros e depois o anel descansa; a rotação visível é pequena porque só um ou dois slides aparecem no enquadramento.
 - Consequência para o renderizador: o movimento vem inteiro das matrizes (já reproduzidas); a ausência de diferença visível entre dois quadros próximos (`r8` = `r12`) é do renderizador offline (sem blend/luz) e do pouco movimento de 3° por quadro; para ver a mudança de slide é preciso comparar quadros separados por ~30 quadros.
 
-## 157. Próximos passos naturais
+## 157. Quadros antes e depois do passo da autorrotação (4799 x 4846): quase iguais
+
+- Despejos separados (`DUMP_FROM=4799` e `4846`, 4200 eventos cada, 6 `glClear` cada) e o quadro 3 de cada um renderizado (72 desenhos): diferença média de 0,83 nível de cinza, e só 0,9% dos pixels diferem mais de 30 níveis. Visualmente o palco é praticamente o mesmo.
+- Possíveis causas (não verificadas): com a biblioteca vazia todos os 5 slides do anel usam o mesmo banner de aviso (`A rede Zeebo Net... descontinuados`), então a rotação troca slides idênticos; ou os outros slides ficam fora do enquadramento/ocultos no renderizador offline (sem blend). A confirmação exigiria colorir cada slide por índice no renderizador.
+- Próximo passo: o renderizador passar a pintar cada `glDrawElements` por um matiz derivado do índice do slide (o `glRotatex` anterior) para ver se o anel gira de fato; e só depois as setas.
+
+## 158. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
