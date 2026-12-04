@@ -370,6 +370,87 @@ static const u8* va_ptr(const std::vector<u8>& img, const std::vector<Seg>& segs
 static const char* const kGlNames[] = {"glActiveTexture", "glAlphaFuncx", "glBindTexture", "glBlendFunc", "glClear", "glClearColorx", "glClearDepthx", "glClearStencil", "glClientActiveTexture", "glColor4x", "glColorMask", "glColorPointer", "glCompressedTexImage2D", "glCompressedTexSubImage2D", "glCopyTexImage2D", "glCopyTexSubImage2D", "glCullFace", "glDeleteTextures", "glDepthFunc", "glDepthMask", "glDepthRangex", "glDisable", "glDisableClientState", "glDrawArrays", "glDrawElements", "glEnable", "glEnableClientState", "glFinish", "glFlush", "glFogx", "glFogxv", "glFrontFace", "glFrustumx", "glGenTextures", "glGetError", "glGetIntegerv", "glGetString", "glHint", "glLightModelx", "glLightModelxv", "glLightx", "glLightxv", "glLineWidthx", "glLoadIdentity", "glLoadMatrixx", "glLogicOp", "glMaterialx", "glMaterialxv", "glMatrixMode", "glMultMatrixx", "glMultiTexCoord4x", "glNormal3x", "glNormalPointer", "glOrthox", "glPixelStorei", "glPointSizex", "glPolygonOffsetx", "glPopMatrix", "glPushMatrix", "glReadPixels", "glRotatex", "glSampleCoverage", "glScalex", "glScissor", "glShadeModel", "glStencilFunc", "glStencilMask", "glStencilOp", "glTexCoordPointer", "glTexEnvx", "glTexEnvxv", "glTexImage2D", "glTexParameterx", "glTexSubImage2D", "glTranslatex", "glVertexPointer", "glViewport"};
 static const char* gl_name(u32 slot) { return slot >= 3 && slot - 3 < sizeof(kGlNames) / sizeof(kGlNames[0]) ? kGlNames[slot - 3] : "?"; }
 
+
+// Despejo do fluxo GL (ZWHEEL_LLE_GL_DUMP=dir): events.jsonl com cada chamada (nome, r0..r3, sp[0..5]) e, quando aplicavel, os dados
+// apontados (texturas, matrizes, arrays de vertices/indices lidos no momento do desenho) em dir/blob<N>.bin.
+struct GlDumpArr { u32 size = 0, type = 0, stride = 0, ptr = 0; bool en = false; };
+static FILE* g_gl_ev = nullptr;
+static std::string g_gl_dir;
+static int g_gl_blobs = 0, g_gl_n = 0;
+static GlDumpArr g_ga_v, g_ga_n, g_ga_c, g_ga_t[4];
+static u32 g_gl_cat = 0;
+static int gl_dump_blob(uc_engine* uc, u32 addr, u32 n) {
+    if (!addr || !n || n > (64u << 20)) return -1;
+    std::vector<u8> b(n);
+    if (uc_mem_read(uc, addr, b.data(), n) != UC_ERR_OK) return -1;
+    const int id = g_gl_blobs++;
+    FILE* f = std::fopen((g_gl_dir + "/blob" + std::to_string(id) + ".bin").c_str(), "wb");
+    if (!f) return -1;
+    std::fwrite(b.data(), 1, n, f);
+    std::fclose(f);
+    return id;
+}
+static u32 gl_type_bytes(u32 t) { return (t == 0x1400u || t == 0x1401u) ? 1u : (t == 0x1402u || t == 0x1403u) ? 2u : 4u; }
+static void gl_dump_call(uc_engine* uc, const char* name, u32 slot, u32 r0, u32 r1, u32 r2, u32 r3, u32 sp, u32 lr) {
+    if (!g_gl_ev) return;
+    u32 st[6] = {0};
+    uc_mem_read(uc, sp, st, sizeof(st));
+    std::string extra;
+    auto arr = [&](const char* k, const GlDumpArr& a, u32 lo, u32 hi) {
+        if (!a.en || !a.ptr) return;
+        const u32 es = a.size * gl_type_bytes(a.type);
+        const u32 stride = a.stride ? a.stride : es;
+        const int b = gl_dump_blob(uc, a.ptr + lo * stride, (hi - lo + 1) * stride);
+        extra += std::string(",\"") + k + "\":{\"size\":" + std::to_string(a.size) + ",\"type\":" + std::to_string(a.type) + ",\"stride\":" + std::to_string(stride) + ",\"first\":" + std::to_string(lo) + ",\"blob\":" + std::to_string(b) + "}";
+    };
+    auto words = [&](const char* k, u32 addr, u32 n) {
+        u32 w[16] = {0};
+        if (!addr || uc_mem_read(uc, addr, w, n * 4) != UC_ERR_OK) return;
+        extra += std::string(",\"") + k + "\":[";
+        for (u32 i = 0; i < n; ++i) extra += (i ? "," : "") + std::to_string(static_cast<int32_t>(w[i]));
+        extra += "]";
+    };
+    const std::string nm = name;
+    if (nm == "glVertexPointer") { g_ga_v.size = r0; g_ga_v.type = r1; g_ga_v.stride = r2; g_ga_v.ptr = r3; }
+    else if (nm == "glNormalPointer") { g_ga_n.size = 3; g_ga_n.type = r0; g_ga_n.stride = r1; g_ga_n.ptr = r2; }
+    else if (nm == "glColorPointer") { g_ga_c.size = r0; g_ga_c.type = r1; g_ga_c.stride = r2; g_ga_c.ptr = r3; }
+    else if (nm == "glTexCoordPointer") { auto& t = g_ga_t[g_gl_cat & 3]; t.size = r0; t.type = r1; t.stride = r2; t.ptr = r3; }
+    else if (nm == "glClientActiveTexture") g_gl_cat = r0 - 0x84c0u;
+    else if (nm == "glEnableClientState" || nm == "glDisableClientState") {
+        const bool on = nm[2] == 'E';
+        if (r0 == 0x8074u) g_ga_v.en = on; else if (r0 == 0x8075u) g_ga_n.en = on; else if (r0 == 0x8076u) g_ga_c.en = on; else if (r0 == 0x8078u) g_ga_t[g_gl_cat & 3].en = on;
+    }
+    else if (nm == "glMultMatrixx" || nm == "glLoadMatrixx") words("m", r0, 16);
+    else if (nm == "glMaterialxv" || nm == "glLightxv" || nm == "glLightModelxv" || nm == "glFogxv") words("p", r2, 4);
+    else if (nm == "glTexEnvxv") words("p", r2, 4);
+    else if (nm == "glTexImage2D" && st[4]) {
+        const u32 fmt = st[2], ty = st[3];
+        const u32 bpp = ty == 0x8363u || ty == 0x8033u || ty == 0x8034u ? 2u : fmt == 0x1907u ? 3u : fmt == 0x1908u ? 4u : fmt == 0x190au ? 2u : 1u;
+        extra += ",\"blob\":" + std::to_string(gl_dump_blob(uc, st[4], r3 * st[0] * bpp));
+    }
+    else if (nm == "glCompressedTexImage2D") extra += ",\"blob\":" + std::to_string(gl_dump_blob(uc, st[3], st[2]));
+    else if (nm == "glDrawElements") {
+        const u32 cnt = r1, ty = r2, ip = r3;
+        const u32 isz = gl_type_bytes(ty);
+        std::vector<u8> ib(static_cast<size_t>(cnt) * isz, 0);
+        if (ip && cnt && cnt < (1u << 20)) uc_mem_read(uc, ip, ib.data(), ib.size());
+        u32 mx = 0;
+        for (u32 i = 0; i < cnt && cnt < (1u << 20); ++i) { u32 v = 0; std::memcpy(&v, &ib[i * isz], isz); if (v > mx) mx = v; }
+        extra += ",\"idx\":" + std::to_string(gl_dump_blob(uc, ip, cnt * isz)) + ",\"max\":" + std::to_string(mx);
+        arr("v", g_ga_v, 0, mx); arr("nrm", g_ga_n, 0, mx); arr("c", g_ga_c, 0, mx);
+        for (int i = 0; i < 2; ++i) arr(i ? "t1" : "t0", g_ga_t[i], 0, mx);
+    }
+    else if (nm == "glDrawArrays") {
+        const u32 first = r1, cnt = r2;
+        if (cnt) { arr("v", g_ga_v, first, first + cnt - 1); arr("nrm", g_ga_n, first, first + cnt - 1); arr("c", g_ga_c, first, first + cnt - 1);
+                   for (int i = 0; i < 2; ++i) arr(i ? "t1" : "t0", g_ga_t[i], first, first + cnt - 1); }
+    }
+    std::fprintf(g_gl_ev, "{\"n\":%d,\"f\":\"%s\",\"slot\":%u,\"a\":[%d,%d,%d,%d,%d,%d,%d,%d,%d,%d],\"lr\":%u%s}\n", g_gl_n++, name, slot,
+                 static_cast<int32_t>(r0), static_cast<int32_t>(r1), static_cast<int32_t>(r2), static_cast<int32_t>(r3),
+                 static_cast<int32_t>(st[0]), static_cast<int32_t>(st[1]), static_cast<int32_t>(st[2]), static_cast<int32_t>(st[3]),
+                 static_cast<int32_t>(st[4]), static_cast<int32_t>(st[5]), lr, extra.c_str());
+}
+
 static u32 alloc_heap(Harness* h, u32 sz) {
     const u32 aligned = (sz + 7u) & ~7u;
     static const bool reuse = std::getenv("ZWHEEL_LLE_FREE_HEAP") != nullptr;   // FREE devolve o bloco (padrao: heap so cresce)
@@ -1471,6 +1552,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (idx >= fam_base(F_IGL) && idx < fam_base(F_IEGL)) {
         ++h->gl_calls;
         { auto& e = h->gl_slot_hits[idx - fam_base(F_IGL)]; if (!e.first++) e.second = lr; }
+        if (const char* gd = std::getenv("ZWHEEL_LLE_GL_DUMP")) {   // despejo completo do fluxo GL (ver gl_dump_call)
+            if (!g_gl_ev) { g_gl_dir = gd; std::system(("mkdir -p '" + g_gl_dir + "'").c_str()); g_gl_ev = std::fopen((g_gl_dir + "/events.jsonl").c_str(), "w"); }
+            gl_dump_call(uc, gl_name(idx - fam_base(F_IGL)), idx - fam_base(F_IGL), r0, r1, r2, r3, sp, lr);
+        }
         if (const char* gt = std::getenv("ZWHEEL_LLE_GL_TRACE")) {   // ZWHEEL_LLE_GL_TRACE=N: primeiras N chamadas GL com argumentos (r1..r3, pilha)
             static int gl_traced = 0;
             if (gl_traced < std::atoi(gt)) {
@@ -4926,6 +5011,7 @@ int main() {
         }
     }
 
+    if (g_gl_ev) { std::fclose(g_gl_ev); g_gl_ev = nullptr; }
     if (std::getenv("ZWHEEL_LLE_GL_SLOTS")) {   // chamadas GL/EGL por posicao da tabela (slot, quantidade, primeiro lr)
         for (const auto& kv : h.gl_slot_hits)  std::printf("    [gl-slot]  %3u x%-6d lr=0x%08x %s\n", kv.first, kv.second.first, kv.second.second, gl_name(kv.first));
         for (const auto& kv : h.egl_slot_hits) std::printf("    [egl-slot] %3u x%-6d lr=0x%08x\n", kv.first, kv.second.first, kv.second.second);

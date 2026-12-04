@@ -1127,7 +1127,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Consequência: o motivo de o palco não desenhar sozinho está na pintura do firmware (o `0x160671E8` só invalida; o `Draw` do widget interno não é chamado pelo laço de pintura do harness), não no `tectoy` nem em GL.
 - Próximos passos: (1) descobrir por que a raiz não pinta o widget `0x01028E14` (extensão/visibilidade) ou fazer o harness disparar o callback a cada quadro; (2) capturar os argumentos de `glVertexPointer`/`glDrawElements`/`glTexImage2D` para ter a geometria e as texturas do palco; (3) rasterizador mínimo (ES 1.0, só ponto fixo) para ver um quadro real.
 
-## 147. Próximos passos naturais
+## 147. Despejo do fluxo GL do palco (`ZWHEEL_LLE_GL_DUMP`) e formatos de textura
+
+- `ZWHEEL_LLE_GL_DUMP=dir` grava `dir/events.jsonl` (uma linha por chamada GL: `n`, `f`, `slot`, `a` = `r0..r3` e `sp[0..5]`, `lr`) e, quando aplicável, os dados apontados em `dir/blob<N>.bin`: pixels de `glTexImage2D`, dados de `glCompressedTexImage2D`, matrizes de `glMultMatrixx`/`glLoadMatrixx` (campo `m`, 16 inteiros 16.16), parâmetros de `glMaterialxv` (`p`) e, em cada `glDrawElements`/`glDrawArrays`, os arrays de vértices (`v`), normais (`nrm`), cores (`c`) e coordenadas de textura (`t0`, `t1`) lidos no momento do desenho, com `size`, `type`, `stride` e o índice do blob, mais os índices (`idx`) e o índice máximo (`max`). Com `STAGE_DRAW`: 1086 eventos, 258 arquivos, 2,4 MB.
+- Observado no quadro do palco (`STAGE_DRAW`): vértices em ponto fixo 16.16 (`type=0x140C`, 3 componentes, passo 12), coordenadas de textura 2D em 16.16, normais `short` (`0x1402`), índices `unsigned short` (`0x1403`; 96 vértices no primeiro `glDrawElements`), pilha de matrizes com 64 `glMultMatrixx` (cada objeto do palco), 8 `glDrawArrays` (retângulos `GL_TRIANGLE_FAN`, `mode=6`, 4 vértices), `glStencilFunc`/`glStencilOp` (espelho/máscara) e `glFrustumx` com `near ~ 1,1` (72090) e `far = 1000` (65536000) na pilha.
+- Formatos das texturas: `GL_ATC_RGB_AMD` (`0x8C92`, 4 bits por pixel: `64x64` = 2048 bytes; os 15 `slidebanner.qxt`) e `GL_ATC_RGBA_EXPLICIT_ALPHA_AMD` (`0x8C93`, 8 bits por pixel, `256x256` = 65536 bytes), mais texturas RGB/RGBA não comprimidas em mipmaps (`0x1907`/`0x1908`, 512, 128 e 16 de lado). ATC é o formato de bloco 4x4 da Qualcomm (parente do S3TC/DXT1 e DXT3): é decodificável por software.
+- Próximo passo: renderizador offline (Python/numpy) que lê o despejo, decodifica ATC, aplica a pilha de matrizes e o `glFrustumx` e rasteriza o quadro do palco em PNG, para ver pela primeira vez uma imagem produzida pelo `tectoy` em LLE.
+
+## 148. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
