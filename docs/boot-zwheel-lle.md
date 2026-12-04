@@ -1077,7 +1077,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com `GL_STUB` a inicialização da biblioteca roda mais: surgem `Failure while invoking ICM_GetSSInfo, with error: 1` (o ICM do harness não responde `GetSSInfo`) e o `0x160296bc`/`0x1602895c` (mensagem `0x5EC`) ainda não executam; o `0x160213D0` (palco) tampouco. A cobertura de `tectoy+0x22D00..0x23500` continua 0.
 - Próximos passos: (1) fazer o objeto GL registrar as chamadas por posição na tabela (contar `gl*` por slot), que é o primeiro passo para a emulação de gráficos 3D; (2) responder `ICM_GetSSInfo`; (3) ver onde a inicialização da biblioteca para.
 
-## 141. Próximos passos naturais
+## 141. Primeiras chamadas de OpenGL ES do `tectoy`: 356 chamadas GL/EGL com `GL_STUB`
+
+- `ZWHEEL_LLE_GL_STUB=1` agora mapeia `AEECLSID_GL` (`0x01014BC3`) para o `IGL` do harness e `0x01014BC4` para o `IEGL` (antes eram objetos nulos). Dois ajustes de semântica foram necessários para o `tectoy` passar da inicialização 3D: EGL slot 7 é `eglQueryString(dpy, name)` e devolve um ponteiro de texto (o `tectoy` chama `STRSTR` no resultado de `EGL_EXTENSIONS`, `0x3055`; sem isso o `strlen(1)` do firmware dá `FAULT` em `0x10D80B78`), e GL slot 39 é `glGetString(name)` (`0x1F00..0x1F03`, também devolve texto: `Zeebo-LLE`, `Zeebo-LLE GL`, `OpenGL ES-CM 1.1`, extensões vazias). GL slot 37 é `glGetError` (o `tectoy` repete até `0`).
+- `ZWHEEL_LLE_GL_SLOTS=1` imprime, no fim, as chamadas por posição da tabela com o `lr` da primeira: com CLR no boot (`EXTRA_EVENTS="0x100:57392"`, `VCLOCK=3000`): EGL `4, 5, 7, 8(x5), 10, 14, 17, 19` e GL `5, 8, 15, 19, 21, 24, 25, 28, 29, 35, 36(x25), 37(x51), 38, 39, 46, 47, 51, 57(x25), 67, 72, 74(x28), 75(x100)`: **356 chamadas** (`gl=356` no total, primeira vez que o contador de GL sai de zero nesta frente) e `timers=2009` (a animação passa a rodar). Os slots mais repetidos (75 e 24/28) vêm de um laço de 25~28 iterações em `0x1604C84C..0x1604CA48` (provavelmente estado por textura/camada).
+- Mensagens do `tectoy`: `eglGetProcAddress('eglGetColorBufferQUALCOMM') failed` (extensão da Qualcomm, opcional), `Invalid images provided to CreateTectoyRollerWidget, could not initialize Roller` e `Unexpected error in CreateTectoyRollerWidget`: o criador do roller falha por **imagens** (as `LoadImage` do `tectoy_pt.brf` que ele pede: ids `0x1393`, `0x139F`, `0x138F`, `0x13F1`), e `CreateStageWidget failed, proceeding...` (antes do `GL_STUB` completo).
+- Gate padrão e `check-fast` continuam verdes (o `GL_STUB` é opcional; no gate padrão `0x01014BC3` segue sem classe).
+- Próximo passo: ver por que as imagens do roller são inválidas (`IImage` slot 12/1 devolve os 12 bytes de `GetInfo`? tamanhos 0?), com `LoadImage` ids `0x138F` e `0x13F1` (`r3=0x1001021`).
+
+## 142. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

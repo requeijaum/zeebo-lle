@@ -315,6 +315,7 @@ struct Harness {
     std::vector<std::string> missed;
     int draws  = 0;
     int gl_calls = 0;
+    std::map<u32, std::pair<int, u32>> gl_slot_hits, egl_slot_hits;   // slot -> {chamadas, primeiro lr}
     int unhandled_clsids = 0;
     // Histograma de chamadas de plataforma (verboso): família*100+slot -> contagem.
     std::map<u32, u32> call_hist;
@@ -1328,12 +1329,36 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
     if (idx >= fam_base(F_IEGL) && idx < fam_base(F_IEGL) + kGlSize) {
         const u32 gslot = idx - fam_base(F_IEGL);
         ++h->gl_calls;
+        { auto& e = h->egl_slot_hits[gslot]; if (!e.first++) e.second = lr; }
+        if (gslot == 7 && !std::getenv("ZWHEEL_LLE_EGL_OLD7")) {   // eglQueryString(dpy, name): devolve ponteiro de texto (o tectoy chama STRSTR no resultado de EGL_EXTENSIONS 0x3055)
+            static u32 s_str = 0;
+            if (!s_str) {
+                s_str = alloc_heap(h, 64u);
+                const char txt[] = "";
+                uc_mem_write(uc, s_str, txt, sizeof(txt));
+            }
+            finish(s_str);
+            return;
+        }
         if (gslot == 6 || gslot == 7 || gslot == 24) { poke(r2, 1); poke(r3, 1); }
         finish(1);
         return;
     }
     if (idx >= fam_base(F_IGL) && idx < fam_base(F_IEGL)) {
         ++h->gl_calls;
+        { auto& e = h->gl_slot_hits[idx - fam_base(F_IGL)]; if (!e.first++) e.second = lr; }
+        if (idx - fam_base(F_IGL) == 39u) {   // glGetString(name): 0x1F00 vendor, 0x1F01 renderer, 0x1F02 version, 0x1F03 extensions
+            static std::map<u32, u32> strs;
+            auto it = strs.find(r1);
+            if (it == strs.end()) {
+                const char* txt = r1 == 0x1f00u ? "Zeebo-LLE" : r1 == 0x1f01u ? "Zeebo-LLE GL" : r1 == 0x1f02u ? "OpenGL ES-CM 1.1" : "";
+                const u32 sa = alloc_heap(h, 64u);
+                uc_mem_write(uc, sa, txt, std::strlen(txt) + 1);
+                it = strs.emplace(r1, sa).first;
+            }
+            finish(it->second);
+            return;
+        }
         finish(0);
         return;
     }
@@ -1609,10 +1634,10 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     out = 0;
                     break;
                 }
-                if ((clsid == 0x01014bc3u || clsid == 0x01014bc4u || clsid == 0x01014bc5u) && std::getenv("ZWHEEL_LLE_GL_STUB")) {   // AEECLSID_GL (0x01014BC3) e vizinhas: objeto nulo (todo metodo devolve 0) so para o tectoy seguir
-                    poke(r2, IMED_OBJ);
+                if ((clsid == 0x01014bc3u || clsid == 0x01014bc4u || clsid == 0x01014bc5u) && std::getenv("ZWHEEL_LLE_GL_STUB")) {   // AEECLSID_GL (0x01014BC3) / EGL (0x01014BC4): objetos IGL/IEGL do harness (contam chamadas por slot; GL devolve 0, EGL devolve 1)
+                    poke(r2, clsid == 0x01014bc3u ? IGL_OBJ : IEGL_OBJ);
                     out = 0;
-                    std::printf("    [gl-stub] clsid=0x%08x -> objeto nulo (ZWHEEL_LLE_GL_STUB)\n", clsid);
+                    std::printf("    [gl-stub] clsid=0x%08x -> %s do harness (ZWHEEL_LLE_GL_STUB)\n", clsid, clsid == 0x01014bc3u ? "IGL" : "IEGL");
                     break;
                 }
                 if (clsid == 0x01039989u && std::getenv("ZWHEEL_LLE_NULL_FONT")) {
@@ -4704,6 +4729,10 @@ int main() {
         }
     }
 
+    if (std::getenv("ZWHEEL_LLE_GL_SLOTS")) {   // chamadas GL/EGL por posicao da tabela (slot, quantidade, primeiro lr)
+        for (const auto& kv : h.gl_slot_hits)  std::printf("    [gl-slot]  %3u x%-6d lr=0x%08x\n", kv.first, kv.second.first, kv.second.second);
+        for (const auto& kv : h.egl_slot_hits) std::printf("    [egl-slot] %3u x%-6d lr=0x%08x\n", kv.first, kv.second.first, kv.second.second);
+    }
     std::printf("\n%s: totals draws=%d timers=%zu textos=%zu gl=%d eventos=%zu\n",
                 g_fails ? "FAIL" : "PASS", h.draws, h.timers.size(), h.text_drawn.size(),
                 h.gl_calls, h.events.size());
