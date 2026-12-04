@@ -1230,7 +1230,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Descrição por modelo de visão (não conferida pixel a pixel): antes, o anel mostra da esquerda para a direita um painel de borda, o logotipo "zeebo", "Obrigado", "GAMEVIL" e um painel de borda com emblema vermelho; depois, "Obrigado", "GAMEVIL" e o círculo vermelho "EA" entre os painéis de borda, ou seja, o anel andou uma posição para a esquerda (o "zeebo" saiu de cena e entrou o "EA"). O painel grande da frente continua com o aviso de descontinuação nos dois quadros.
 - Conclusão: a seta direita entregue pelo firmware (`HandleEvent` do widget pai) gira o carrossel em um slide e isso aparece no quadro renderizado. Faltam as teclas pelo applet, blend/stencil/luz no renderizador e a conferência pixel a pixel.
 
-## 163. Próximos passos naturais
+## 163. Por que a tecla pelo applet não chega: o adaptador da raiz (`[applet+0x24]`) não tem handler
+
+- O `HandleEvent` do applet (`0x1606B310`) trata `EVT_KEY` (`0x100`) assim: guarda o relógio, consulta `[applet+0x3580]` (`vt[6]`) e, se não tratou, entrega o evento ao objeto `[applet+0x24]` (`vt[3]`) e só então cai no tratamento do próprio `tectoy`.
+- `[applet+0x24]` = `0x30040BF0` (vtbl `0x30040CC4`) tem `HandleEvent = 0x104269DF` (código do firmware), que é um adaptador de callback: lê `fn = [this+0xC]` e `dado = [this+0x10]` e salta para `fn(dado, evento, wp, dw)`; se `fn == 0` devolve 0. Entregar `0xE034` por ele (`ZWHEEL_LLE_STAGE_KEYS_PARENT=0x30040BF0:3`) devolve `rc=0` e o índice do slide não muda: nesse adaptador **`[+0xC]` está vazio**, isto é, a raiz do contêiner de widgets nunca foi ligada ao applet no harness.
+- Hipótese (não verificada): no console real o firmware liga o contêiner raiz (formulário/`IRootContainer`) a esse adaptador durante a criação do formulário principal, e a cadeia de handlers até o widget pai do palco (`0x307F4A90`) funciona a partir daí; no harness a criação do formulário passa por um caminho que não faz essa ligação (provavelmente um `IHANDLER_SetHandler`/`ISHELL_RegisterHandler` que o harness trata como no-op).
+- Situação: `ZWHEEL_LLE_STAGE_KEYS` (seção 161) é o jeito de mover o carrossel; fazer as teclas pelo applet funcionarem exige localizar quem deveria escrever `[+0xC]`/`[+0x10]` do adaptador `0x30040BF0` (procurar escritas nesses endereços com `HITPC_MEM`) e reproduzir essa ligação.
+
+## 164. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

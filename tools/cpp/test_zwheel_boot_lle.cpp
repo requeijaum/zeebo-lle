@@ -1274,6 +1274,11 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 const u32 key = static_cast<u32>(std::strtoul(q + 1, nullptr, 0));
                 in_call = true;
                 u32 fnk = 0x16065724u, objk = st;
+                {   u32 root = 0, rvt = 0, rfn = 0, a580 = 0;
+                    uc_mem_read(uc, h->p_applet + 0x24, &root, 4);
+                    if (root) { uc_mem_read(uc, root, &rvt, 4); if (rvt) uc_mem_read(uc, rvt + 12, &rfn, 4); }
+                    uc_mem_read(uc, h->p_applet + 0x3580, &a580, 4);
+                    std::printf("    [stage-key] applet=0x%08x raiz[+0x24]=0x%08x vt=0x%08x HandleEvent=0x%08x [+0x3580]=0x%08x pai-do-palco=0x%08x\n", h->p_applet, root, rvt, rfn, a580, g_stage_parent); }
                 if (g_stage_parent && !std::getenv("ZWHEEL_LLE_STAGE_KEYS_DIRECT") && !std::getenv("ZWHEEL_LLE_STAGE_KEYS_PARENT")) {   // padrao: entrega pelo HandleEvent (vtbl slot 3) do widget pai, o caminho do firmware
                     uc_mem_read(uc, g_stage_parent, &objk, 4);
                     u32 vt = objk; objk = g_stage_parent; fnk = 0;
