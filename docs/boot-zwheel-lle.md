@@ -1224,7 +1224,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - O harness agora guarda o pai (`g_stage_parent`, capturado em `0x16013488`) e `ZWHEEL_LLE_STAGE_KEYS="tick:tecla,..."` entrega por esse caminho por padrão (`ZWHEEL_LLE_STAGE_KEYS_DIRECT=1` volta à chamada direta de `0x16065724`; `ZWHEEL_LLE_STAGE_KEYS_PARENT=0xOBJ:slot` testa outro objeto).
 - Estado: teclas esquerda/direita da Z-Wheel funcionam em LLE (firmware real roteando para o `tectoy`). Falta entregar essas teclas pelo `EXTRA_EVENTS`/applet (hoje o formulário da biblioteca as consome antes) e renderizar o resultado.
 
-## 162. Próximos passos naturais
+## 162. Antes e depois de `0xE034`: o anel anda uma posição
+
+- `ZWHEEL_LLE_STAGE_KEYS="100:0xe034"` com despejos `DUMP_FROM=98` (quadro anterior à tecla) e `DUMP_FROM=150` (depois do passo), quadro 4 de cada despejo, 72 desenhos: diferença média de 4,75 níveis de cinza e 5,5% dos pixels diferentes em mais de 30 níveis, os mesmos números do passo da autorrotação (seção 158), como esperado: é a mesma transição.
+- Descrição por modelo de visão (não conferida pixel a pixel): antes, o anel mostra da esquerda para a direita um painel de borda, o logotipo "zeebo", "Obrigado", "GAMEVIL" e um painel de borda com emblema vermelho; depois, "Obrigado", "GAMEVIL" e o círculo vermelho "EA" entre os painéis de borda, ou seja, o anel andou uma posição para a esquerda (o "zeebo" saiu de cena e entrou o "EA"). O painel grande da frente continua com o aviso de descontinuação nos dois quadros.
+- Conclusão: a seta direita entregue pelo firmware (`HandleEvent` do widget pai) gira o carrossel em um slide e isso aparece no quadro renderizado. Faltam as teclas pelo applet, blend/stencil/luz no renderizador e a conferência pixel a pixel.
+
+## 163. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
