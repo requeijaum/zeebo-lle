@@ -1168,7 +1168,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Com o palco existente (ticks 300 a 330), `EVT_KEY` (`0x100`) com `0xE034`, `0xE033`, `0xE035` e `0xE032`: `rc=0`, `0`, `1` (`draws+4`) e `1`; `0x101` e `0x102` sempre `rc=0`. Das 24 rotinas do `tectoy` que comparam o evento com `0x100` e a tecla com `0xE000..`, só `0x16029264` executa (r0 = `0x30903c20`, chamada pelo tratador de diálogo do firmware `0x1042xxxx` com `0x800/0x801`, o protocolo de propriedades da seção 152 anterior, e com `0x7B0A wp=2` em laço); o tratador do palco/roller (`0x16020F48` e vizinhas) nunca é chamado.
 - Conclusão provisória: há um diálogo do `tectoy` (`0x30903C20`) ativo e com o foco, que consome as teclas (`0xE035` e `0xE032` devolvem 1: aceitar/cancelar?) e impede que cheguem ao palco; a varredura continua em `0x7B0A wp=2`. Próximo passo: identificar esse diálogo (classe `0x16029264`, mensagem exibida) e fechá-lo.
 
-## 153. Próximos passos naturais
+## 153. O tratador `0x16029264`: mapa de teclas (e o carrossel ainda não anda)
+
+- Mapa lido do código (`0x16029354..0x160293BC`): `0xE030` (CLR) e `0xE04A` -> `0x16029410`; `0xE031` -> `0x16029424` (consulta `0x1603025C(obj+0x10, 4)`, chama `0x1602FFA4` e `0x1607A3AC(obj+4)`); `0xE032` -> `0x1602945C` (`0x1603025C(obj+0x10, 3)`, senão `0x160296A0`); `0xE035` (OK), `0xE064` -> `0x16029488` (confirma o item `[obj+0x18]+0x24` por `0x1602FDC0`); `0xE063` -> `0x160293C0`; `0xE065` -> `0x16029408`. `0xE033`/`0xE034` (esquerda/direita) não são tratadas aqui: o 0 que devolvem é esperado.
+- Com o palco existindo desde os primeiros ticks, `0xE032` (ticks 1 e 4) e `0xE031` (tick 8) devolvem `rc=1`, mas as matrizes de 81 quadros consecutivos continuam idênticas: essas teclas mexem no estado deste formulário (lista/página), não animam o carrossel 3D. O movimento do roller/palco deve vir de outro caminho (o `ValueModel` do roller, `CreateTectoyRollerWidget`, ou eventos `0x7B0A wp=2` que chegam em laço).
+- Próximo passo: ver quem consome `0x7B0A wp=2` (o laço de `0x16029264`) e o `ValueModel` do roller (`0x1601FC88` lê `[obj+0x34]` = modelo): provocar a mudança do valor do modelo e conferir se as matrizes mudam.
+
+## 154. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
