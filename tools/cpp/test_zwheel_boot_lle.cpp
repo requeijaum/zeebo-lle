@@ -398,9 +398,11 @@ static void gl_dump_call(uc_engine* uc, const char* name, u32 slot, u32 r0, u32 
     static const int from_frame = std::getenv("ZWHEEL_LLE_GL_DUMP_FROM") ? std::atoi(std::getenv("ZWHEEL_LLE_GL_DUMP_FROM")) : 0;   // so grava os quadros >= N (glClear delimita); antes disso grava apenas as texturas
     static int dframe = -1;
     if (std::string(name) == "glClear") ++dframe;
-    if (from_frame && dframe < from_frame) {
+    static int seen_ev = 0;
+    ++seen_ev;
+    if (from_frame && dframe < from_frame && seen_ev > 1500) {   // os primeiros 1500 eventos (inicializacao: frustum, viewport, matrizes) sempre entram
         const std::string nm0 = name;
-        if (nm0 != "glTexImage2D" && nm0 != "glCompressedTexImage2D" && nm0 != "glGenTextures" && nm0 != "glBindTexture" && nm0 != "glTexParameterx") return;
+        if (nm0 != "glTexImage2D" && nm0 != "glCompressedTexImage2D" && nm0 != "glGenTextures") return;
     }
     u32 st[6] = {0};
     uc_mem_read(uc, sp, st, sizeof(st));

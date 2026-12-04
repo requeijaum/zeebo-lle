@@ -1180,7 +1180,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Medido (`VTIME_S=40`, `VFIRE_MAX=15000`, CLR no boot): o hash das matrizes fica fixo até o quadro 4799 e **muda em cada quadro a partir do 4800** (ritmo de 4 ms por quadro: ~19 s depois do início do palco, perto dos 24 s do cfg contando a abertura), ou seja, o carrossel anima. O ritmo de 4 ms por quadro e a duração da transição ainda não foram medidos.
 - Próximo passo: despejar alguns quadros da transição (`DUMP_FROM=4795`) e renderizá-los para ver o movimento; depois ligar as setas (o cfg indica que o `tectoy` também muda de slide por tecla, `NoSlideToForm`/`SlideOnceToForm`).
 
-## 155. Próximos passos naturais
+## 155. Quadros da autorrotação renderizados (resultado parcial)
+
+- `ZWHEEL_LLE_GL_DUMP_FROM=N` precisa manter os primeiros 1500 eventos (frustum, viewport, matrizes de inicialização, texturas); sem isso o renderizador desenha 0 triângulos, porque o estado de projeção é configurado uma só vez. Corrigido.
+- Com `DUMP_FROM=4795` e 12000 eventos (17 `glClear`: 5 do início, 12 do trecho 4795+), os quadros do início saem idênticos ao `f0.png` (diferença média 0,0); os do trecho final diferem dele (média de 15,2 níveis de cinza), mas dois quadros do trecho (`r8` e `r12`) saem idênticos entre si, embora o hash das matrizes mude a cada quadro. Descrição por modelo de visão (não conferida pixel a pixel): a cena continua o palco branco com painel laranja "A rede Zeebo Net ... descontinuados", com mudanças sutis de iluminação/geometria nos quadros finais.
+- Leitura honesta: confirmado que o estado dos quadros muda depois do tick 4800; **não** confirmado que o painel central mudou de slide (a transição visível pode estar mais adiante, ou a mudança por quadro é pequena demais para o renderizador offline, que não faz blend/stencil/luz). Próximo passo: hash por quadro do conteúdo desenhado (não só das matrizes) para achar o pico de mudança, e despejar essa janela; em seguida ligar as setas.
+
+## 156. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
