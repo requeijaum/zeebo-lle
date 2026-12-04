@@ -1065,8 +1065,15 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         }
         if (!want.empty() && want.count(pc) && (hit.insert(pc).second || std::getenv("ZWHEEL_LLE_HITPC_ALL")))
             std::printf("    [hitpc] 0x%08x r0=0x%08x r1=0x%08x r2=0x%08x lr=0x%08x\n", pc, r0, r1, r2, lr);
+        if (!want.empty() && want.count(pc) && std::getenv("ZWHEEL_LLE_HITPC_REGS")) {   // r0..r12 e sp de cada HITPC
+            static const int rg[] = {UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6,
+                                     UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12, UC_ARM_REG_SP};
+            std::printf("      [regs]");
+            for (int r : rg) { u32 v = 0; uc_reg_read(uc, r, &v); std::printf(" %x", v); }
+            std::printf("\n");
+        }
         if (!want.empty() && want.count(pc) && std::getenv("ZWHEEL_LLE_HITPC_MEM")) {   // 12 palavras em r0 e nos dois ponteiros [r0] e [r0+4]
-            u32 w0[12] = {0}, wa[12] = {0}, wb[12] = {0};
+            u32 w0[24] = {0}, wa[12] = {0}, wb[12] = {0};
             uc_mem_read(uc, r0, w0, sizeof(w0));
             if (w0[0] >= 0x2e000000u) uc_mem_read(uc, w0[0], wa, sizeof(wa));
             if (w0[1] >= 0x2e000000u) uc_mem_read(uc, w0[1], wb, sizeof(wb));
@@ -2392,7 +2399,9 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 out = 0;
                 break;
             }
-            if (slot == 4 && r1 >= 0x10000000u && lr >= 0x11300000u && lr < 0x11400000u &&
+            if (slot == 4 && r1 >= 0x10000000u &&
+                ((lr >= 0x11300000u && lr < 0x11400000u) ||
+                 (lr >= 0x16000000u && lr < 0x16100000u && std::getenv("ZWHEEL_LLE_GL_STUB") && h->img_dims.count(r0))) &&   // o roller do tectoy tambem le o tamanho da imagem (cx em [sp+0x68])
                 !std::getenv("ZWHEEL_LLE_NO_IMG_INFO")) {   // so o chamador no modulo de widgets
                 // GetInfo(this, AEEImageInfo* pi): o widget de imagem le o tamanho preferido daqui.
                 // Sem decodificador o stub devolve tamanho 0 x 0 (antes deixava lixo de pilha, que
@@ -2502,6 +2511,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         }
         case F_IBITMAP: {
             if (slot <= 1) { out = 1; break; }
+            if (slot == 13 && g_verbose) std::printf("    [bmp-create] this=0x%08x out=0x%08x w=%u h=%u lr=0x%08x\n", r0, r1, r2, r3, lr);
             if (slot == 2 && h->bmps.count(r0)) { poke(r2, r0); out = 0; break; }   // QI (DIB) do bitmap real: o proprio objeto, que tem o layout de IDIB
             if (slot == 2) { poke(r2, IBMP_OBJ); out = 0; break; }
             if (slot == 13 && r1 && r2 && r3 && r2 <= 4096u && r3 <= 4096u && lr >= 0x16000000u && lr < 0x16100000u &&

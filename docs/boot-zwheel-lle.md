@@ -1094,7 +1094,16 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Novos utilitários: `ZWHEEL_LLE_HITPC_MEM=1` imprime 12 palavras em `r0` e nos dois ponteiros `[r0]` e `[r0+4]` de cada `HITPC`.
 - Próximo passo: ler `0x16076EE4` (e o laço `0x16013A80..0x16013CF0`) e fazer a terceira camada existir.
 
-## 143. Próximos passos naturais
+## 143. O roller passa da validação de imagens: faltava o `GetInfo` do `IImage` para o `tectoy`
+
+- A terceira camada do roller (índice `[sp+0x18]` de `0x16013578`, a camada gerada por `0x16076EE4`, tamanho `214x34`) era saltada porque o laço testa `fp > 0 && [sp+0x24] > 0` (`0x16013A8C`): `[sp+0x24]` é a largura devolvida por `IImage::GetInfo` (slot 4, `0x160138E4`, imagem `0x1393`, 440x49), e o harness só respondia a esse slot para chamadores do módulo de widgets (`lr` em `0x113xxxxx`). Com `GL_STUB` o slot 4 agora também responde a chamadores do `tectoy` (`lr` em `0x16000000..0x160FFFFF`) quando a imagem tem dimensões conhecidas.
+- Medido (CLR no boot, `GL_STUB`): `[bmp-create] ... w=214 h=34 lr=0x16076f58` (a terceira camada), depois o bitmap do roller `w=440 h=49` (`lr=0x16014130`) e outro (`lr=0x1601FE60`); `Invalid images provided to CreateTectoyRollerWidget` e `Unexpected error in CreateTectoyRollerWidget` **somem**; `totals draws=280 timers=2032`.
+- Em seguida o `tectoy` varre a biblioteca: `[DBG] Checking item %s with nOwner=%d` (`lr=0x16065D24`, uma linha por item), sem erros novos além de `ICM_GetSSInfo` e `eglGetProcAddress('eglGetColorBufferQUALCOMM')` (extensão opcional).
+- Ainda não executam: `0x160213D0` (palco), `0x16021150`, `0x1606B1A4`, `0x1607395C`, `0x1602895C` (`0x5EC`) nem a região `tectoy+0x22D00..0x23500` (cobertura 0).
+- Novas variáveis: `ZWHEEL_LLE_HITPC_REGS=1` (imprime `r0..r12` e `sp` em cada `HITPC`). O gate padrão não mudou.
+- Próximo passo: ver onde a varredura da biblioteca para (`Checking item`: `nOwner`) e o que ela espera (a biblioteca vazia deve dar o `0x5EC`).
+
+## 144. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
