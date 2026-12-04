@@ -1541,6 +1541,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                     // construtor entra numa recursao do firmware sem devolver objeto. Respondem
                     // ECLASSNOTSUPPORT (20), como num aparelho sem o recurso, a menos que
                     // ZWHEEL_LLE_RUN_OS_CTORS=1 force o construtor real.
+                    if (ctor && clsid == 0x01006c01u && std::getenv("ZWHEEL_LLE_SIM_STUB")) {   // AEECLSID_LCT_SIMCARDCTL: objeto nulo (todo metodo devolve 0 = SIM valido, 0x16068544)
+                        poke(r2, IMED_OBJ);
+                        out = 0;
+                        std::printf("    [class-table] clsid=0x%08x -> objeto nulo (ZWHEEL_LLE_SIM_STUB)\n", clsid);
+                        break;
+                    }
                     if (ctor && (clsid == 0x01011811u || clsid == 0x01006c01u) &&
                         !std::getenv("ZWHEEL_LLE_RUN_OS_CTORS")) {
                         const u32 z1 = 0;
@@ -1601,6 +1607,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
                 if (clsid == 0x010551d0u && !std::getenv("ZWHEEL_LLE_NO_BTFE_DISPLAY")) {
                     poke(r2, IDISP_OBJ);
                     out = 0;
+                    break;
+                }
+                if ((clsid == 0x01014bc3u || clsid == 0x01014bc4u || clsid == 0x01014bc5u) && std::getenv("ZWHEEL_LLE_GL_STUB")) {   // AEECLSID_GL (0x01014BC3) e vizinhas: objeto nulo (todo metodo devolve 0) so para o tectoy seguir
+                    poke(r2, IMED_OBJ);
+                    out = 0;
+                    std::printf("    [gl-stub] clsid=0x%08x -> objeto nulo (ZWHEEL_LLE_GL_STUB)\n", clsid);
                     break;
                 }
                 if (clsid == 0x01039989u && std::getenv("ZWHEEL_LLE_NULL_FONT")) {
@@ -2983,6 +2995,20 @@ int main() {
         h.vfs["fs:/~0x01070798/preloaded.cfg"] = std::vector<u8>();
     }
 
+    // ZWHEEL_LLE_VFS_TOUCH="a.tmp;b/c.dat": cria arquivos vazios no VFS antes do boot (ex.: ttgmrun.tmp, que
+    // 0x160777A0 testa em EVT_APP_START para escolher entre a animacao de abertura e o fluxo normal).
+    if (const char* vt = std::getenv("ZWHEEL_LLE_VFS_TOUCH")) {
+        std::string all = vt;
+        size_t pos = 0;
+        while (pos <= all.size()) {
+            const size_t nx = all.find(';', pos);
+            const std::string one = all.substr(pos, nx == std::string::npos ? std::string::npos : nx - pos);
+            if (!one.empty()) h.vfs[norm_vfs(one)] = std::vector<u8>();
+            if (nx == std::string::npos) break;
+            pos = nx + 1;
+        }
+    }
+
     // ---------------- módulos XIP reais do firmware ----------------
     const char* kXip[] = {"forms", "widgets", "isql", "icontrols", "imenu", "framewidget", "qcsans_ttf", "btfe"};
     int xip_found = 0;
@@ -3339,6 +3365,17 @@ int main() {
             // ZWHEEL_LLE_KEY_ROOT=1: entrega EVT_KEY (0x100) AVK 0xE000..0xE020 ao RootForm (0x01028E51) pelo
             // HandleEvent (slot 3 da vtable do form) e mostra rc, draws e se o framebuffer mudou. O BREW entrega
             // a tecla primeiro aos tratadores de widget e so depois ao applet.
+            if (const char* ac = std::getenv("ZWHEEL_LLE_APP_CALL")) {   // ZWHEEL_LLE_APP_CALL=0xFN[,a1[,a2[,a3]]]: chama fn(applet, a1, a2, a3) depois do boot
+                char* e = nullptr;
+                const u32 fn = static_cast<u32>(std::strtoul(ac, &e, 0));
+                u32 v[3] = {0, 0, 0};
+                for (int k = 0; k < 3 && e && *e == ','; ++k) v[k] = static_cast<u32>(std::strtoul(e + 1, &e, 0));
+                if (const char* rm = std::getenv("ZWHEEL_LLE_APP_CALL_RM")) h.vfs.erase(norm_vfs(rm));   // remove um arquivo do VFS antes da chamada
+                const int b6 = h.draws;
+                const u32 rc11 = call_guest(&h, fn, h.p_applet, v[0], v[1], v[2]);
+                pump();
+                std::printf("    [app-call] 0x%08x(app, 0x%x, 0x%x, 0x%x) rc=0x%08x draws+%d\n", fn, v[0], v[1], v[2], rc11, h.draws - b6);
+            }
             if (const char* rs = std::getenv("ZWHEEL_LLE_ROOT_SLOT")) {   // ZWHEEL_LLE_ROOT_SLOT=N[,a1[,a2[,a3]]]: chama vtbl[N] do RootForm [applet+0x24] com (root, a1, a2, a3)
                 u32 root = 0, vt = 0, fn = 0;
                 uc_mem_read(uc, h.p_applet + 0x24u, &root, 4);
