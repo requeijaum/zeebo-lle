@@ -1204,7 +1204,14 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Resultado (quadro 3 do despejo `DUMP_FROM=4799`, 72 desenhos, e o do `DUMP_FROM=4846`): diferença média entre antes e depois do passo de 4,75 níveis de cinza, com 5,5% dos pixels mudando mais de 30 níveis (antes 0,9%); o quadro 4799 difere do quadro inicial `A0` em 15,6. Descrição por modelo de visão (não conferida pixel a pixel): o painel grande de aviso ("A rede Zeebo Net ... descontinuados") na frente, e um anel de painéis menores no alto do cilindro, com cinco visíveis: dois quase de perfil nas bordas, um com o logotipo Zeebo, um com "Obrigado" ao fundo e um com o logotipo Gamevil.
 - Conclusão: o palco 3D da Z-Wheel em LLE puro renderiza (offline) o anel de slides e o passo da autorrotação muda a imagem. Falta ainda: blend/stencil/luz no renderizador, validar pixel a pixel contra uma referência e as teclas (setas) no palco.
 
-## 159. Próximos passos naturais
+## 159. O tratador de teclas do palco (`0x16065724`) e o timer da autorrotação (`0x16004FAC`)
+
+- A autorrotação é o callback `0x16004FAC` (único disparo em ~24 s, `user=0x303A5140` = estado do palco), que chama `0x160670A4` (próximo slide) ou `0x16066F78` (anterior) com `(obj [estado+0x70], uptime, 0)`; `[estado+0x68]` = número de slides, `[estado+0x6C]` = slide atual, `[estado+0x88]` = sentido.
+- O tratador de eventos do palco é `0x16065724(r0 = estado, r1 = evento, r2 = tecla, r3 = flags)`: `EVT_KEY` (`0x100`, ignorado se `r3 & 0x40`) com `0xE033` -> slide anterior (`0x16066F78`) e `0xE034` -> próximo (`0x160670A4`); depois reinicia o timer (`0x16066324`) e emite o evento `0x2F` com o índice (`0x16073D58`); também trata `0x700`, `0x701` e `0x702`. Confirma que `0xE033` = esquerda e `0xE034` = direita.
+- Nova variável `ZWHEEL_LLE_STAGE_KEYS="tick:tecla,..."` chama esse tratador no tick N do palco com o estado lido de `r0`. Medido: `0xE034` no tick 100 devolve `rc=1` e o hash das matrizes passa a mudar **a partir do quadro 100** com a mesma sequência de hashes da autorrotação (`9c87d13a...`, `3cdf3dfe...`), ou seja, a seta direita dispara o mesmo passo da autorrotação, sem esperar os 24 s.
+- Por que as teclas pelo applet não chegavam (seções 151 a 153): o evento `0x100` entregue ao applet é consumido pelo formulário da biblioteca e nunca é repassado ao palco; o caminho do firmware (widget -> `0x16065724`) não é reproduzido pelo harness. Próximo passo: achar quem chama `0x16065724` no caminho real (provavelmente a tabela de callbacks do widget `0x01028E14`) e reproduzi-lo, para que as teclas entreguem ao palco sem atalho.
+
+## 160. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

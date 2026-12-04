@@ -1252,6 +1252,34 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         std::printf("    [raiz-agenda] shell=0x%08x fn_slot=0x%08x r1=%u r2(cb)=0x%08x cb+0x10=0x%08x cb+0x14=0x%08x\n", r0, r4v, r1, r2, fnv, usv);
         (void)r3v;
     }
+    if (pc == 0x160671E8u && std::getenv("ZWHEEL_LLE_STAGE_KEYS")) {   // ZWHEEL_LLE_STAGE_KEYS="tick:tecla,..." chama o HandleEvent do palco (0x16065724: 0xE033 = slide anterior, 0xE034 = proximo) com r0 = estado do palco
+        static int tk2 = 0;
+        static bool in_call = false;
+        if (!in_call) {
+            ++tk2;
+            u32 st = 0;
+            uc_reg_read(uc, UC_ARM_REG_R0, &st);
+            std::string sx(std::getenv("ZWHEEL_LLE_STAGE_KEYS"));
+            size_t pos2 = 0;
+            while (pos2 < sx.size()) {
+                size_t end = sx.find(',', pos2);
+                if (end == std::string::npos) end = sx.size();
+                const std::string tok = sx.substr(pos2, end - pos2);
+                pos2 = end + 1;
+                char* q = nullptr;
+                const int at = static_cast<int>(std::strtol(tok.c_str(), &q, 0));
+                if (at != tk2 || !q || *q != ':') continue;
+                const u32 key = static_cast<u32>(std::strtoul(q + 1, nullptr, 0));
+                in_call = true;
+                const u32 rc = call_guest(h, 0x16065724u, st, 0x100u, key, 0u);
+                in_call = false;
+                std::printf("    [stage-key] tick=%d estado=0x%08x tecla=0x%x rc=%u idx=", tk2, st, key, rc);
+                u32 idx = 0;
+                uc_mem_read(uc, st + 0x6c, &idx, 4);
+                std::printf("%u\n", idx);
+            }
+        }
+    }
     if (pc == 0x160671ECu && std::getenv("ZWHEEL_LLE_TICK_EVENTS")) {   // ZWHEEL_LLE_TICK_EVENTS="tick:evt:wp,..." entrega eventos ao applet no N-esimo tick do palco (o palco so existe depois da varredura da biblioteca)
         static int tk = 0;
         ++tk;
