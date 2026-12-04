@@ -146,8 +146,12 @@ def main():
             stk[mode][-1] = stk[mode][-1] @ t
         elif f == "glFrustumx":
             n_, f_ = p[4] / 65536.0, p[5] / 65536.0
-            top = n_ * math.tan(math.radians(a.fov) / 2)
-            stk[0x1701][-1] = frustum(-top * W / H, top * W / H, -top, top, n_, f_)
+            if any(p[:4]):
+                l_, r_, b_, t_ = (x / 65536.0 for x in p[:4])
+                stk[0x1701][-1] = frustum(l_, r_, b_, t_, n_, f_)
+            else:
+                top = n_ * math.tan(math.radians(a.fov) / 2)
+                stk[0x1701][-1] = frustum(-top * W / H, top * W / H, -top, top, n_, f_)
         elif f == "glColor4x":
             color = np.array(p[:4]) / 65536.0
         elif f == "glEnable" and p[0] == 0xDE1:

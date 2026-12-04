@@ -393,6 +393,8 @@ static int gl_dump_blob(uc_engine* uc, u32 addr, u32 n) {
 static u32 gl_type_bytes(u32 t) { return (t == 0x1400u || t == 0x1401u) ? 1u : (t == 0x1402u || t == 0x1403u) ? 2u : 4u; }
 static void gl_dump_call(uc_engine* uc, const char* name, u32 slot, u32 r0, u32 r1, u32 r2, u32 r3, u32 sp, u32 lr) {
     if (!g_gl_ev) return;
+    static const int cap = std::getenv("ZWHEEL_LLE_GL_DUMP_MAX") ? std::atoi(std::getenv("ZWHEEL_LLE_GL_DUMP_MAX")) : 20000;   // teto de eventos (padrao 20000): o palco passa a desenhar a cada tick
+    if (g_gl_n >= cap) return;
     u32 st[6] = {0};
     uc_mem_read(uc, sp, st, sizeof(st));
     std::string extra;
@@ -1535,6 +1537,13 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         const u32 gslot = idx - fam_base(F_IEGL);
         ++h->gl_calls;
         { auto& e = h->egl_slot_hits[gslot]; if (!e.first++) e.second = lr; }
+        if (gslot == 8 && g_verbose) std::printf("    [egl8] r0=0x%x r1=0x%x r2=0x%x r3=0x%x lr=0x%08x\n", r0, r1, r2, r3, lr);
+        if (gslot == 8 && !std::getenv("ZWHEEL_LLE_NO_EGL_SIZE") && r3 >= 0x10000000u && (r2 == 0x3057u || r2 == 0x3056u)) {   // eglQuerySurface(dpy, surf, EGL_WIDTH/EGL_HEIGHT, &v): 640x480
+            const u32 v = r2 == 0x3057u ? 640u : 480u;
+            uc_mem_write(uc, r3, &v, 4);
+            finish(1);
+            return;
+        }
         if (gslot == 7 && !std::getenv("ZWHEEL_LLE_EGL_OLD7")) {   // eglQueryString(dpy, name): devolve ponteiro de texto (o tectoy chama STRSTR no resultado de EGL_EXTENSIONS 0x3055)
             static u32 s_str = 0;
             if (!s_str) {
@@ -1889,6 +1898,7 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (slot == 4) {  // GetDeviceInfo(this, AEEDeviceInfo* pdi=r1)
                 u16 dims[2] = {640, 480};
                 if (r1) uc_mem_write(uc, r1 + 4, dims, 4);
+                if (r1 && lr >= 0x16000000u && lr < 0x16100000u && std::getenv("ZWHEEL_LLE_GL_STUB")) uc_mem_write(uc, r1, dims, 4);   // o CreateStageWidget do tectoy le {cx, cy} em +0/+2 (tamanho do widget/palco)
                 out = 0;
                 break;
             }

@@ -1141,7 +1141,15 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Defeitos conhecidos do protótipo: bordas irregulares e buracos no cilindro (sem stencil/mistura; ordem de desenho de transparências), FOV adivinhado (os argumentos de `glFrustumx` se perdem), sem iluminação (`glMaterialxv`/normais), sem mipmaps nem filtragem, e a decodificação ATC assume a paleta 5/8 e 3/8 do modo sem o bit 15.
 - Próximos passos: (1) achar os argumentos reais de `glFrustumx` (`0x160861F0`) para fixar o FOV; (2) implementar stencil e mistura (`glBlendFunc` x7, `glStencilFunc` x2); (3) levar o rasterizador para dentro do harness (ou para o `zeebx`/núcleo) e disparar o callback do palco a cada quadro.
 
-## 149. Próximos passos naturais
+## 149. O palco passa a desenhar sozinho: o tamanho do widget vinha de `ISHELL_GetDeviceInfo`
+
+- Causa de o palco nunca desenhar: `CreateStageWidget` (`0x16013010`) lê o tamanho do palco com `ISHELL slot 4` (`0x16013128`: `r1 = sp+0x18`) como **dois `u16` `{cx, cy}` em `+0` e `+2`**, mas o harness só escrevia as dimensões em `+4` (layout de `AEEDeviceInfo` usado pelo firmware). Com 0x0 o `SetFrustumParams` (`0x16045050`) recebia largura/altura zero, o `glFrustumx` saía com `l=r=b=t=0` e a invalidação do widget saía por extensão vazia.
+- Correção (só com `GL_STUB`, só para chamadores do `tectoy`): também escrever `{640, 480}` em `+0`. Resultado: o bitmap de fundo passa a `640x330` (`[bmp-create] w=640 h=330`), o `glFrustumx` sai com valores reais `l=-0,5627`, `r=+0,5627`, `b=-0,2900`, `t=+0,2900`, `near=1,1`, `far=1000` (razão 640:330) e **o palco desenha a cada tick sem ajuda**: 942 quadros (`glDrawArrays` x7536 = 8 por quadro, `glDrawElements` x60288 = 64 por quadro), `gl=699320`, `draws=14399`, sem falhas. `ZWHEEL_LLE_STAGE_DRAW` deixa de ser necessário (e o endereço do bloco do callback mudou).
+- `ZWHEEL_LLE_GL_DUMP_MAX=N` limita o despejo a `N` eventos (padrão 20000; sem o teto o despejo chegava a 874 MB / 700 mil eventos). `gl_dump_render.py` passa a usar os quatro argumentos reais de `glFrustumx` quando não nulos (senão `--fov`). Quadro renderizado com a projeção real: palco coerente (painel laranja do slide com o texto, paredes brancas curvas, piso cinza com foco de luz).
+- Gate padrão e `check-fast` inalterados (a correção só vale com `GL_STUB`).
+- Próximos passos: (1) fixar o `glViewport`/aspecto (640x330) no renderizador; (2) stencil e mistura; (3) esperar alguns segundos de animação e renderizar vários quadros (rotação do carrossel, `slideanim.qxa`); (4) mapear as teclas (esquerda/direita do roller) para navegar pelos slides.
+
+## 150. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
