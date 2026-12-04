@@ -292,6 +292,8 @@ struct Harness {
     u32 prev_pc = 0;
     int avf_log = 0;
     u32 img_pfn = 0, img_user = 0, img_obj = 0;
+    struct BmpInfo { u32 w = 0, h = 0, data = 0; };
+    std::map<u32, BmpInfo> bmps;   // IBitmap/IDIB criados por CreateCompatibleBitmap (ZWHEEL_LLE_NO_REAL_BMP=1 desliga)
     std::map<u32, std::vector<u8>> img_png;   // objeto IImage -> bytes PNG do recurso
     std::map<u32, std::pair<int, int>> img_dims;   // objeto IImage -> tamanho do PNG do .brf
     std::map<u32, std::string> img_paths;   // objeto IImage -> caminho pedido a LoadImage
@@ -389,6 +391,25 @@ static u32 alloc_heap(Harness* h, u32 sz) {
     std::vector<u8> zeros(aligned, 0);
     uc_mem_write(h->uc, res, zeros.data(), zeros.size());
     return res;
+}
+
+// Bitmap de verdade (layout de IDIB: +8 pBmp, +0x14 cx, +0x16 cy, +0x18 nPitch, +0x1A nDepth; pixels BGRA de 32 bits).
+static u32 make_real_bmp(Harness* h, uc_engine* uc, u32 w, u32 hh) {
+    const u32 obj = alloc_heap(h, 64u);
+    const u32 pitch = w * 4u;
+    const u32 data = alloc_heap(h, pitch * hh);
+    u8 zero[64] = {0};
+    uc_mem_write(uc, obj, zero, sizeof(zero));
+    const u32 vt = IBMP_VT;
+    uc_mem_write(uc, obj, &vt, 4);
+    const u16 w16 = static_cast<u16>(w), h16 = static_cast<u16>(hh), pt16 = static_cast<u16>(pitch), dp16 = 32;
+    uc_mem_write(uc, obj + 8, &data, 4);
+    uc_mem_write(uc, obj + 0x14, &w16, 2);
+    uc_mem_write(uc, obj + 0x16, &h16, 2);
+    uc_mem_write(uc, obj + 0x18, &pt16, 2);
+    uc_mem_write(uc, obj + 0x1a, &dp16, 2);
+    h->bmps[obj] = {w, hh, data};
+    return obj;
 }
 
 static std::string read_cstr(uc_engine* uc, u32 va) {
@@ -568,6 +589,13 @@ static bool brf_png_dims(const Harness* h, const std::string& raw, u32 rid, int&
             if (a >= e || e > d.size()) continue;
             const u32 ml = u16at(a);
             const size_t po = a + ml;   // o u16 de tamanho conta os proprios 2 bytes (MIME com NUL + dados)
+            if (po + 30 <= e && d[po] == 'B' && d[po + 1] == 'M' && std::getenv("ZWHEEL_LLE_GL_STUB")) {   // recurso BMP (tectoy*.brf): so com GL_STUB, para nao mudar o fluxo do gate padrao
+                w = static_cast<int>(u32at(po + 18));
+                const int bh = static_cast<int>(u32at(po + 22));
+                hgt = bh < 0 ? -bh : bh;
+                if (png) png->assign(d.begin() + static_cast<std::ptrdiff_t>(po), d.begin() + static_cast<std::ptrdiff_t>(e));
+                return true;
+            }
             if (po + 24 > e || d[po] != 0x89 || d[po + 1] != 'P') continue;
             w = static_cast<int>(u32at(po + 16) >> 24 | (u32at(po + 16) >> 8 & 0xff00u) | (u32at(po + 16) << 8 & 0xff0000u) | (u32at(po + 16) << 24));
             hgt = static_cast<int>(u32at(po + 20) >> 24 | (u32at(po + 20) >> 8 & 0xff00u) | (u32at(po + 20) << 8 & 0xff0000u) | (u32at(po + 20) << 24));
@@ -598,6 +626,39 @@ static bool ft_ready(const Harness* h) {
     return true;
 }
 #endif
+
+// BMP do Windows (8/24/32 bits, sem compressao) -> RGBA 8 bits. Usado pelos recursos de imagem do tectoy (tectoy*.brf).
+static bool bmp_decode_rgba(const std::vector<u8>& d, int& w, int& hgt, std::vector<u8>& rgba) {
+    if (d.size() < 54 || d[0] != 'B' || d[1] != 'M') return false;
+    auto u16 = [&](size_t o) -> u32 { return d[o] | (d[o + 1] << 8); };
+    auto u32 = [&](size_t o) -> uint32_t { return d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (static_cast<uint32_t>(d[o + 3]) << 24); };
+    const uint32_t off = u32(10), hs = u32(14);
+    const int32_t bw = static_cast<int32_t>(u32(18)), bh = static_cast<int32_t>(u32(22));
+    const uint32_t bpp = u16(28), comp = u32(30);
+    if (bw <= 0 || bh == 0 || (comp != 0 && comp != 3) || (bpp != 8 && bpp != 24 && bpp != 32)) return false;
+    const int rows = bh < 0 ? -bh : bh;
+    const size_t stride = ((static_cast<size_t>(bw) * bpp + 31) / 32) * 4;
+    if (off + stride * rows > d.size()) return false;
+    const size_t pal = 14 + hs;
+    w = bw; hgt = rows;
+    rgba.assign(static_cast<size_t>(w) * hgt * 4, 0xff);
+    for (int y = 0; y < rows; ++y) {
+        const int sy = bh < 0 ? y : rows - 1 - y;
+        const u8* src = &d[off + stride * sy];
+        u8* dst = &rgba[static_cast<size_t>(y) * w * 4];
+        for (int x = 0; x < w; ++x) {
+            if (bpp == 8) {
+                const size_t pe = pal + 4u * src[x];
+                if (pe + 3 < d.size()) { dst[4 * x] = d[pe + 2]; dst[4 * x + 1] = d[pe + 1]; dst[4 * x + 2] = d[pe]; }
+            } else {
+                const u8* q = src + x * (bpp / 8);
+                dst[4 * x] = q[2]; dst[4 * x + 1] = q[1]; dst[4 * x + 2] = q[0];
+                if (bpp == 32) dst[4 * x + 3] = q[3];
+            }
+        }
+    }
+    return true;
+}
 
 #ifdef ZEEBO_HAVE_LIBPNG
 // Decodifica um PNG (RGBA 8 bits) com a API simplificada do libpng.
@@ -1004,6 +1065,19 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         }
         if (!want.empty() && want.count(pc) && (hit.insert(pc).second || std::getenv("ZWHEEL_LLE_HITPC_ALL")))
             std::printf("    [hitpc] 0x%08x r0=0x%08x r1=0x%08x r2=0x%08x lr=0x%08x\n", pc, r0, r1, r2, lr);
+        if (!want.empty() && want.count(pc) && std::getenv("ZWHEEL_LLE_HITPC_MEM")) {   // 12 palavras em r0 e nos dois ponteiros [r0] e [r0+4]
+            u32 w0[12] = {0}, wa[12] = {0}, wb[12] = {0};
+            uc_mem_read(uc, r0, w0, sizeof(w0));
+            if (w0[0] >= 0x2e000000u) uc_mem_read(uc, w0[0], wa, sizeof(wa));
+            if (w0[1] >= 0x2e000000u) uc_mem_read(uc, w0[1], wb, sizeof(wb));
+            std::printf("      [mem r0]  ");
+            for (u32 v : w0) std::printf(" %x", v);
+            std::printf("\n      [mem *r0] ");
+            for (u32 v : wa) std::printf(" %x", v);
+            std::printf("\n      [mem *r0+4]");
+            for (u32 v : wb) std::printf(" %x", v);
+            std::printf("\n");
+        }
     }
     if (g_verbose && std::getenv("ZWHEEL_LLE_TRACE_ICM") && (pc == 0x11139C18u || pc == 0x11139C22u)) {
         // 0x11139C10: obj = thunk(); rc = obj->vtbl[5](obj, 0x101E7EC9, &out); a leitura de [out+0x10] depende de rc/out.
@@ -2300,6 +2374,12 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
             if (g_verbose) std::printf("    [IImage] slot %u r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x lr=0x%08x\n",
                                        static_cast<unsigned>(slot), r0, r1, r2, r3, lr);
             if (slot <= 1) { out = 1; break; }
+            if (slot == 13 && r1 && r2 && r3 && r2 <= 4096u && r3 <= 4096u && lr >= 0x16000000u && lr < 0x16100000u &&
+                !std::getenv("ZWHEEL_LLE_NO_REAL_BMP")) {   // CreateCompatibleBitmap sobre a imagem carregada (o tectoy trata a imagem como IBitmap)
+                poke(r1, make_real_bmp(h, uc, r2, r3));
+                out = 0;
+                break;
+            }
             if (slot == 12 && r2 == 12u && r1 >= 0x2e000000u && !std::getenv("ZWHEEL_LLE_NO_IMG_INFO")) {
                 // GetInfo de 12 bytes usado pelo cache de imagem dos widgets (0x1135A544): {cx, cy, ?} em int32.
                 // Sem isto o widget guardava lixo de heap como largura (virava o recorte vazio do texto longo).
@@ -2422,7 +2502,44 @@ static void hook_code(uc_engine* uc, uint64_t address, uint32_t, void* ud) {
         }
         case F_IBITMAP: {
             if (slot <= 1) { out = 1; break; }
+            if (slot == 2 && h->bmps.count(r0)) { poke(r2, r0); out = 0; break; }   // QI (DIB) do bitmap real: o proprio objeto, que tem o layout de IDIB
             if (slot == 2) { poke(r2, IBMP_OBJ); out = 0; break; }
+            if (slot == 13 && r1 && r2 && r3 && r2 <= 4096u && r3 <= 4096u && lr >= 0x16000000u && lr < 0x16100000u &&
+                !std::getenv("ZWHEEL_LLE_NO_REAL_BMP")) {
+                // CreateCompatibleBitmap(this, &pBmp, w, h) pedido pelo tectoy (cache de imagens do roller): bitmap de verdade
+                // com layout de IDIB {+8 pBmp, +0x14 cx, +0x16 cy, +0x18 nPitch, +0x1A nDepth}; pixels BGRA de 32 bits.
+                const u32 obj = make_real_bmp(h, uc, r2, r3);
+                poke(r1, obj);
+                out = 0;
+                break;
+            }
+            if (slot == 10 && h->bmps.count(r0)) {   // BltIn(this, xDst=r1, yDst=r2, dx=r3, dy=[sp], pSrc=[sp+4], xSrc, ySrc, rop): copia o PNG decodificado para o bitmap
+                u32 sa[2] = {0, 0};
+                uc_mem_read(uc, sp, sa, 8);
+                const auto bi = h->bmps[r0];
+                int sw = 0, sh = 0;
+                std::vector<u8> rgba;
+                bool ok = false;
+#ifdef ZEEBO_HAVE_LIBPNG
+                if (h->img_png.count(sa[1])) {
+                    const auto& pb = h->img_png[sa[1]];
+                    ok = (pb.size() > 2 && pb[0] == 'B' && pb[1] == 'M') ? bmp_decode_rgba(pb, sw, sh, rgba) : png_decode_rgba(pb, sw, sh, rgba);
+                }
+#endif
+                if (ok) {
+                    std::vector<u8> out_px(static_cast<size_t>(bi.w) * bi.h * 4, 0);
+                    for (u32 y = 0; y < bi.h && y < static_cast<u32>(sh); ++y)
+                        for (u32 x = 0; x < bi.w && x < static_cast<u32>(sw); ++x) {
+                            const u8* sp4 = &rgba[(static_cast<size_t>(y) * sw + x) * 4];
+                            u8* dp = &out_px[(static_cast<size_t>(y) * bi.w + x) * 4];
+                            dp[0] = sp4[2]; dp[1] = sp4[1]; dp[2] = sp4[0]; dp[3] = sp4[3];
+                        }
+                    uc_mem_write(uc, bi.data, out_px.data(), out_px.size());
+                }
+                if (g_verbose) std::printf("    [bmp-blt] dst=0x%08x %ux%u src=0x%08x %s\n", r0, bi.w, bi.h, sa[1], ok ? "PNG copiado" : "sem PNG");
+                out = 0;
+                break;
+            }
             if (slot == 13) {   // cria/obtem bitmap com o tamanho pedido
                 if (r1) poke(r1, IBMP_OBJ);
                 out = 0;

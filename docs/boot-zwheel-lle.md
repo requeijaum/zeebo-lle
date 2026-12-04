@@ -1085,7 +1085,16 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Gate padrão e `check-fast` continuam verdes (o `GL_STUB` é opcional; no gate padrão `0x01014BC3` segue sem classe).
 - Próximo passo: ver por que as imagens do roller são inválidas (`IImage` slot 12/1 devolve os 12 bytes de `GetInfo`? tamanhos 0?), com `LoadImage` ids `0x138F` e `0x13F1` (`r3=0x1001021`).
 
-## 142. Próximos passos naturais
+## 142. Bitmaps reais para o roller: o `tectoy` trata as imagens carregadas como `IBitmap`/`IDIB`
+
+- O carregador de imagens do roller (`0x16079880`) usa a imagem carregada (`LoadImage` com `r3=0x1001021`) como **`IBitmap`**: `GetInfo` (`vtbl[12]`, 12 bytes: `cx`, `cy`, profundidade), `CreateCompatibleBitmap(this, &out, cx, cy)` (`vtbl[13]`), `BltIn(this, 0, 0, cx, cy, pSrc, 0, 0, rop=2)` (`vtbl[10]`) e `QueryInterface(AEEIID_DIB = 0x01001045)`, e depois lê do `IDIB` `+8` `pBmp`, `+0x14` `cx`, `+0x16` `cy`, `+0x18` `nPitch` (o resultado vai para as texturas GL). O harness devolvia sempre o `IBMP_OBJ` do dispositivo (sem campos), então o `IDIB` vinha vazio.
+- Implementado (só com `ZWHEEL_LLE_GL_STUB=1`; `ZWHEEL_LLE_NO_REAL_BMP=1` desliga): `CreateCompatibleBitmap` pedido pelo `tectoy` (`lr` no módulo, `cx`/`cy` entre 1 e 4096) cria um bitmap de verdade na heap (`make_real_bmp`) com layout de `IDIB` (pixels BGRA de 32 bits, `nDepth=32`; o byte-order BGRA é suposição, falta confirmar contra a textura), e `BltIn` copia os pixels decodificados (PNG ou **BMP**: `bmp_decode_rgba`, 8/24/32 bits sem compressão; o `tectoy_pt.brf` tem 9 BMP e nenhum PNG como tipo de recurso 6 além dos já tratados). O reconhecimento de BMP dentro do `.brf` também só vale com `GL_STUB` (no gate padrão o fluxo não muda).
+- Medido (CLR no boot, `GL_STUB`): `[bmp-blt] dst=0x30760a40 214x34 src=0x2f005860 PNG copiado` e `dst=0x30775bf8 214x34 src=0x2f005870 PNG copiado` (ids `5007 = 0x138F` e `5105 = 0x13F1`), mas o `Invalid images provided to CreateTectoyRollerWidget` continua.
+- Causa localizada: `0x1605225C` valida a lista de camadas com `0x1600FDF0`, que compara a altura de cada entrada com `[obj+0x20]` e devolve `2` na primeira entrada nula. A lista tem **3** entradas esperadas (`[obj+8] = 3`) e o `tectoy` só montou duas (`{214, 34, pitch 0x358, ptr}` duas vezes); a terceira vem de um ramo que passa por `0x16076EE4` (`beq 0x16013CF0` pula a imagem quando devolve 0). Falta saber o que essa rotina devolve (uma terceira imagem; nenhuma outra `LoadImage` ou `OpenFile` de imagem acontece nessa fase, só `theme.bar` e `fontsize.map` ausentes).
+- Novos utilitários: `ZWHEEL_LLE_HITPC_MEM=1` imprime 12 palavras em `r0` e nos dois ponteiros `[r0]` e `[r0+4]` de cada `HITPC`.
+- Próximo passo: ler `0x16076EE4` (e o laço `0x16013A80..0x16013CF0`) e fazer a terceira camada existir.
+
+## 143. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.
