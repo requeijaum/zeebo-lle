@@ -1198,7 +1198,13 @@ Resultado medido (boot padrão, sem variáveis): `1367 desenho(s), 1843200 pixel
 - Possíveis causas (não verificadas): com a biblioteca vazia todos os 5 slides do anel usam o mesmo banner de aviso (`A rede Zeebo Net... descontinuados`), então a rotação troca slides idênticos; ou os outros slides ficam fora do enquadramento/ocultos no renderizador offline (sem blend). A confirmação exigiria colorir cada slide por índice no renderizador.
 - Próximo passo: o renderizador passar a pintar cada `glDrawElements` por um matiz derivado do índice do slide (o `glRotatex` anterior) para ver se o anel gira de fato; e só depois as setas.
 
-## 158. Próximos passos naturais
+## 158. Renderizador com `glRotatex`/`glScalex`: o anel de slides aparece e muda
+
+- Causa do "quase igual" da seção 157: `tools/gl_dump_render.py` ignorava `glRotatex` e `glScalex` (e tratava os argumentos de `glTranslatex` como sem sinal), então todos os slides caíam na mesma posição. Corrigido (rotação com eixo normalizado, ângulo em 16.16 graus, argumentos com sinal).
+- Resultado (quadro 3 do despejo `DUMP_FROM=4799`, 72 desenhos, e o do `DUMP_FROM=4846`): diferença média entre antes e depois do passo de 4,75 níveis de cinza, com 5,5% dos pixels mudando mais de 30 níveis (antes 0,9%); o quadro 4799 difere do quadro inicial `A0` em 15,6. Descrição por modelo de visão (não conferida pixel a pixel): o painel grande de aviso ("A rede Zeebo Net ... descontinuados") na frente, e um anel de painéis menores no alto do cilindro, com cinco visíveis: dois quase de perfil nas bordas, um com o logotipo Zeebo, um com "Obrigado" ao fundo e um com o logotipo Gamevil.
+- Conclusão: o palco 3D da Z-Wheel em LLE puro renderiza (offline) o anel de slides e o passo da autorrotação muda a imagem. Falta ainda: blend/stencil/luz no renderizador, validar pixel a pixel contra uma referência e as teclas (setas) no palco.
+
+## 159. Próximos passos naturais
 
 1. Entender o `str` em endereço igual ao evento em `widgets.mod 0x11344CB0` (só aparece com `ZWHEEL_LLE_PROBE_PPOBJ=1`) e adotar o `ppObj` por módulo como default — é o caminho que faz o boot divergir para um estado em que o applet não pede ICM.
 2. `0x0102FA3E` (1839 pedidos, hoje stub) é a classe mais pedida pelo `isql.mod` e continua como alvo de implementação real.

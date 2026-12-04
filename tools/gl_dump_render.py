@@ -149,8 +149,23 @@ def main():
             if len(stk[mode]) > 1:
                 stk[mode].pop()
         elif f == "glTranslatex":
-            t = np.eye(4); t[:3, 3] = np.array(p[:3]) / 65536.0
+            t = np.eye(4); t[:3, 3] = np.array([(v - (1 << 32) if v >= (1 << 31) else v) for v in p[:3]]) / 65536.0
             stk[mode][-1] = stk[mode][-1] @ t
+        elif f == "glRotatex":
+            sg = lambda v: (v - (1 << 32) if v >= (1 << 31) else v) / 65536.0
+            ang, ax = math.radians(sg(p[0])), np.array([sg(p[1]), sg(p[2]), sg(p[3])])
+            nrm_ = np.linalg.norm(ax)
+            if nrm_ > 1e-9:
+                x_, y_, z_ = ax / nrm_
+                c_, s_ = math.cos(ang), math.sin(ang)
+                r = np.eye(4)
+                r[:3, :3] = [[c_ + x_*x_*(1-c_), x_*y_*(1-c_) - z_*s_, x_*z_*(1-c_) + y_*s_],
+                             [y_*x_*(1-c_) + z_*s_, c_ + y_*y_*(1-c_), y_*z_*(1-c_) - x_*s_],
+                             [z_*x_*(1-c_) - y_*s_, z_*y_*(1-c_) + x_*s_, c_ + z_*z_*(1-c_)]]
+                stk[mode][-1] = stk[mode][-1] @ r
+        elif f == "glScalex":
+            sc = np.eye(4); sc[0, 0], sc[1, 1], sc[2, 2] = [(v - (1 << 32) if v >= (1 << 31) else v) / 65536.0 for v in p[:3]]
+            stk[mode][-1] = stk[mode][-1] @ sc
         elif f == "glFrustumx":
             n_, f_ = p[4] / 65536.0, p[5] / 65536.0
             if any(p[:4]):
